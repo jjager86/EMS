@@ -32,3 +32,4 @@
 .gcc-flags.json
 /.vscode/*
 **/.vscode/*
+*.tmp

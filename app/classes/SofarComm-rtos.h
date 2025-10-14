@@ -48,6 +48,8 @@ private:
     QueueHandle_t *_batteryCloudDataQueue;
     inverterdata *_inverterData; 
     NTPClient *_timeClient;
+    float loadPowerHourStart;
+    int loadPowerHourStartMin;
 
 
 

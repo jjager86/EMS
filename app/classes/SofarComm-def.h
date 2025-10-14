@@ -152,10 +152,11 @@ static struct mqtt_status_register mqtt_status_reads[] =
     { SOFAR_REG_BATTCYC, 1, "C", "battery_cycles", "", UINT16 },
     { SOFAR_REG_PV1, 0.1, "W", "solarpv1_pwr", "", UINT16 },
     { SOFAR_REG_PV2, 0.1, "W", "solarpv2_pwr", "", UINT16 },
-    { SOFAR_REG_BATTCHARGE, 10000, "W", "battery_charged", "", UINT32 },
-    { SOFAR_REG_BATTDECHARGE, 10000, "W", "battery_decharged", "", UINT32 },
-    { 0x0692, 10000, "W", "energy_selling_total", "", UINT32 },
-    { 0x068E, 10000, "W", "energy_purchase_total", "", UINT32 }
+    { SOFAR_REG_BATTCHARGE, 100, "W", "battery_charged", "", UINT32 },
+    { SOFAR_REG_BATTDECHARGE, 100, "W", "battery_decharged", "", UINT32 },
+    { 0x0692, 10, "W", "energy_selling_total", "", UINT32 },
+    { 0x068E, 10, "W", "energy_purchase_total", "", UINT32 },
+    { 0x0688, 0.1, "Wh", "load_today", "", UINT32 }
 };
 
 struct inverterdata {
@@ -178,6 +179,7 @@ struct inverterdata {
     uint32_t battery_decharged;
     uint32_t energy_selling_total;
     uint32_t energy_purchase_total;
+    uint32_t load_today;
 };
 
 static inverterdata inverterData;

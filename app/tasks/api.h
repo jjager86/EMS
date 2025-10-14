@@ -113,9 +113,20 @@ String getnextHour() {
         http.addHeader("Content-Type", "application/json");
         http.addHeader("X-AUTHTOKEN", ems_apiconfig.authToken);
 
-        // Create JSON body with the current power data
-        String jsonBody = "{\"SOC\":" + String(batteryCloudData.c_soc) + "}";
 
+        String jsonBody = "";
+        if (batteryCloudData.i_soc == 0){
+            Console0.printf("%d [API] iSOC not yet set, use cSOC\n", millis());
+            // Create JSON body with the current power data
+            jsonBody = "{\"SOC\":30}";
+
+        } else {
+            // Create JSON body with the current power data
+            jsonBody = "{\"SOC\":" + String(batteryCloudData.i_soc) + ",\"EnergyUsage\":" + String(batteryCloudData.c_energyusagemutation) + "}";
+        }
+
+        Console0.printf("%d [API] jsonBody %s\n", millis(),jsonBody);
+        
         int httpCode = http.POST(jsonBody);  // Send the POST request
         String response = http.getString();  // Get the response
 
@@ -135,6 +146,7 @@ String getnextHour() {
 
                 batteryCloudData.timestamp = millis();
                 batteryCloudData.calc_gridload = doc["gridload"].as<float>();
+                batteryCloudData.calc_localload = doc["localload"].as<float>();
                 batteryCloudData.calc_batteryload = doc["batteryload"].as<float>();
                 batteryCloudData.calc_solarload = doc["solarload"].as<float>();
                 batteryCloudData.d_soc = doc["soc"].as<int>();

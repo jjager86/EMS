@@ -39,6 +39,8 @@ SofarComm::SofarComm(){}
             this->_inverterData->battery_charged = static_cast<uint32_t>(val);
         } else if (mqttname == "battery_decharged") {
             this->_inverterData->battery_decharged = static_cast<uint32_t>(val);
+        } else if (mqttname == "load_today") {
+            this->_inverterData->load_today = static_cast<uint32_t>(val);
         } else {
             this->Console->printf("%d [SOFAR] Field '%s' not found\n", millis(), mqttname.c_str());
         }
@@ -544,7 +546,15 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 			continue;
 		}*/
 
-        int remainingMinutes = 60 - _this->_timeClient->getMinutes();;   // Calculate how many minutes are left in this hour
+        
+		int retryCount = 0;
+		if (!_this->_timeClient->isTimeSet()) {
+			_this->Console->printf("%d [SOFAR_%s] NTP Client not ready, backoff 1 second...\n", millis(), _this->_I.name);
+			vTaskDelay(1000 / portTICK_PERIOD_MS);
+			continue;
+		}
+
+		int remainingMinutes = 60 - _this->_timeClient->getMinutes();   // Calculate how many minutes are left in this hour
 
           // Variable to hold the received data
         batteryclouddata data;
@@ -564,6 +574,50 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
         float targetSoC = static_cast<float>(data.d_soc);    // Target SoC for the next hour
         float batteryCapacity = static_cast<float>(data.battery_capacity); // Battery capacity in watt-hours (example)
 
+		
+		 
+
+		float currentPowerUsage = static_cast<float>(_this->_inverterData->load_today);
+		if (remainingMinutes == 60){
+			_this->Console->printf("%d [SOFAR_%s] New hour, initiate new usage counter\n",millis(), _this->_I.name);
+			_this->loadPowerHourStart = currentPowerUsage;
+			_this->loadPowerHourStartMin = 60 - remainingMinutes;
+			data.i_soc = data.c_soc;
+			
+		} else {
+			if (_this->loadPowerHourStart == 0){
+				_this->Console->printf("%d [SOFAR_%s] No loadPowerHourStart, initiate new usage counter on minute %d\n",millis(), _this->_I.name,((60 - _this->loadPowerHourStartMin) - (remainingMinutes)));
+				_this->loadPowerHourStart = currentPowerUsage;
+				_this->loadPowerHourStartMin = 60 - remainingMinutes;
+			}
+		}
+
+		_this->Console->printf(" -------> %.2f %.2f",((60 - _this->loadPowerHourStartMin) / remainingMinutes),(currentPowerUsage - _this->loadPowerHourStart));
+		
+		if (data.i_soc == 0){
+			data.i_soc = data.c_soc;
+			_this->Console->printf("%d [SOFAR_%s] set iSOC to %d from cSOC %d\n",millis(), _this->_I.name,data.i_soc,data.c_soc);
+
+		}
+
+float calculated_usage = 0;
+
+		if (((60 - remainingMinutes) - _this->loadPowerHourStartMin) >= 5){
+			calculated_usage = (((currentPowerUsage - _this->loadPowerHourStart) / ((60 - remainingMinutes) - _this->loadPowerHourStartMin)) * (60 - _this->loadPowerHourStartMin))*-1;
+			
+			data.c_energyusagemutation = calculated_usage;
+			//data.c_energyusagemutation = data.calc_localload - calculated_usage;
+			
+		} else {
+			
+			//data.c_energyusagemutation = 0;
+		}
+		
+
+
+		//data.c_energyusagemutation = (currentPowerUsage - _this->loadPowerHourStart) / (((60 - _this->loadPowerHourStartMin) - remainingMinutes) / (60 - _this->loadPowerHourStartMin));
+		//data.c_energyusagemutation = ((currentPowerUsage - _this->loadPowerHourStart) / static_cast<float>(((60 - remainingMinutes) - _this->loadPowerHourStartMin) / (60 - _this->loadPowerHourStartMin)));
+		_this->Console->printf("%d [SOFAR_%s] Current LocalLoad PowerUsage %.2f (%.2f) from cloud: %.2f, (calculated using start at %.2f @ minute %d, current at %.2f\n",millis(), _this->_I.name,calculated_usage,(data.c_energyusagemutation-data.calc_localload),data.calc_localload,_this->loadPowerHourStart,_this->loadPowerHourStartMin,static_cast<float>(_this->_inverterData->load_today));
 
         // Calculate the amount of energy (in Wh) needed to reach the target SoC
         float requiredEnergyWh = ((targetSoC - currentSoC) / 100) * batteryCapacity;
@@ -575,7 +629,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
         int solarEnergyAvailable = 0;//_this->batteryCloudData->calc_solarload;
 
 		_this->Console->printf("%d [SOFAR_%s] Current->Dest SOC %.2f->%.2f, requires charge of %.2f Wh, total cap: %.2f\n, remaining min in hour %d",millis(), _this->_I.name,currentSoC,targetSoC,requiredEnergyWh,batteryCapacity,remainingMinutes);
-		_this->Console->printf("---> %.2f <---\n",powerForRemainingTime);	
+		//_this->Console->printf("---> %.2f <---\n",powerForRemainingTime);	
         // Determine the power to be sent to or drawn from the battery
         int powerToBattery = 0;
         if (requiredEnergyWh > 0) {  // Charging is required
@@ -588,8 +642,8 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 			//powerToBattery = powerToBattery * -1;
         }
 
-		_this->Console->printf("--_this->lastPowerToBattery--> %d <---\n",_this->lastPowerToBattery);	
-		_this->Console->printf("--powerToBattery--> %d <---\n",powerToBattery);	
+		//_this->Console->printf("--_this->lastPowerToBattery--> %d <---\n",_this->lastPowerToBattery);	
+		//_this->Console->printf("--powerToBattery--> %d <---\n",powerToBattery);	
 		
 
 		
@@ -715,7 +769,7 @@ int SofarComm::addStateInfo(String &state, uint16_t reg, float multiplier, const
         }
         switch (value_type) {
             case UINT32: {  
-                uint32_t raw_val = ((uint32_t)SofarComm::_Modbus.getResponseBuffer(1) << 16) | SofarComm::_Modbus.getResponseBuffer(0);
+				uint32_t raw_val = ((uint32_t)SofarComm::_Modbus.getResponseBuffer(0) << 16) | SofarComm::_Modbus.getResponseBuffer(1);
                 val = multiplier > 0 ? raw_val / multiplier : raw_val;
                 break;
             }
