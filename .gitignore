@@ -1,0 +1,23 @@
+# PlatformIO build artifacts
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# clangd / tooling cache
+.cache/
+.clang_complete
+.gcc-flags.json
+compile_commands.json
+
+# IDE
+.vscode/
+
+# Secrets
+app/config/config-secrets.h
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Temporary
+*.tmp
