@@ -63,6 +63,8 @@ app/
     seplos-bms          BMS monitoring + API upload
     meter               DTSU666 3-phase meter client
     display             OLED UI
+    websrv              web UI (status/settings) + OTA upload, ArduinoOTA
+  classes/settings-store.*  NVS-persisted runtime settings (web-tunable)
   config/
     config.h            feature flags, pins, control tuning constants
     enums.h             shared structs (incl. ControlState)
@@ -80,6 +82,20 @@ the sum, whichever phase it flows through. Tuning knobs (`GRID_CTL_KP`,
 Without a meter the firmware falls back to single-phase feedforward (sum
 invariant not guaranteed). The firmware sends per-phase values
 (`grid_l1_w/l2/l3/total_w`) to the API when the meter is fresh.
+
+## Web UI & OTA
+
+Once WiFi is up, the device serves a small control panel (basic auth, user
+`admin`, password = `OTA_PASSWORD` from `config-secrets.h`):
+
+| Page | What it does |
+|---|---|
+| `http://<device-ip>/` (or `http://PWRCTRL-SHS17.local/`) | Status dashboard: grid sum L1+L2+L3, battery, solar, per-phase table, bus/API state. Auto-refresh 5s |
+| `/settings` | Grid-controller tuning (Kp, Ki, EMA alpha, integral clamp, default target, on/off) + debug level, saved to NVS, applied live without reboot |
+| `/update` | Browser firmware upload (`pio run` then upload `firmware.bin`); device reboots itself |
+
+ArduinoOTA (IDE upload) runs in parallel on port 8266 with the same password.
+The IP address is printed on serial at `[WEB] Server started` and on the OLED.
 
 ## Serial debug
 

@@ -4,6 +4,7 @@
 #include "../config/config.h"
 #include "../globals.h"
 #include "rs485_lock.h"
+#include "settings-store.h"
 #include <algorithm>
 #include <cmath>
 
@@ -355,7 +356,8 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
             // Target selection: cloud target when fresh, else the local default
             // (0 W = zero export). Import is positive everywhere.
             static float lastTargetW = NAN;
-            float targetW = GRID_DEFAULT_TARGET_W;
+            const Settings &st = settingsStore.get();
+            float targetW = st.gridDefaultTargetW;
             bool cloudTargetFresh = (millis() - data.timestamp) < CLOUD_TARGET_STALE_MS
                                     && data.timestamp > 0;
             if (cloudTargetFresh) {
@@ -369,22 +371,22 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 
             bool meterFresh = (millis() - meterdata_obj.lastvalue) < METER_STALE_MS
                               && meterdata_obj.lastvalue > 0;
-            if (GRID_CONTROL_ENABLED && meterFresh) {
+            if (st.gridControlEnabled && meterFresh) {
                 // Closed loop on the 3-phase sum. The single-phase inverter on
                 // L1 automatically compensates whatever flows on L2/L3.
                 float measuredSumW = meterdata_obj.pa + meterdata_obj.pb + meterdata_obj.pc;
                 // EMA smoothing of the measurement
                 static float smoothedSumW = NAN;
                 if (isnan(smoothedSumW)) smoothedSumW = measuredSumW;
-                smoothedSumW = GRID_CTL_EMA_ALPHA * measuredSumW
-                               + (1.0f - GRID_CTL_EMA_ALPHA) * smoothedSumW;
+                smoothedSumW = st.gridEmaAlpha * measuredSumW
+                               + (1.0f - st.gridEmaAlpha) * smoothedSumW;
 
                 // err > 0: importing more than target -> discharge to offset
                 float err = smoothedSumW - targetW;
-                gridIntegralW += GRID_CTL_KI * err;            // per 1s cycle
-                gridIntegralW = std::max(-1.0f * GRID_CTL_INTEGRAL_MAX_W,
-                                         std::min(1.0f * GRID_CTL_INTEGRAL_MAX_W, gridIntegralW));
-                float raw = GRID_CTL_KP * err + gridIntegralW;
+                gridIntegralW += st.gridKi * err;               // per 1s cycle
+                gridIntegralW = std::max(-1.0f * st.gridIntegralMaxW,
+                                         std::min(1.0f * st.gridIntegralMaxW, gridIntegralW));
+                float raw = st.gridKp * err + gridIntegralW;
                 powerToBattery = (int)std::max((float)-MAX_POWER,
                                                std::min((float)MAX_POWER, raw));
 
@@ -397,7 +399,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
             } else {
                 // Meter absent/stale: fall back to the original single-phase
                 // feedforward formula (sum invariant NOT guaranteed then).
-                if (GRID_CONTROL_ENABLED && !meterFresh && meterdata_obj.lastvalue > 0) {
+                if (st.gridControlEnabled && !meterFresh && meterdata_obj.lastvalue > 0) {
                     _this->Console->printf("%lu [SOFAR_%s] Meter stale, grid-sum control degraded to single-phase feedforward\n",
                                            static_cast<unsigned long>(millis()),
                                            _this->_I.name.c_str());

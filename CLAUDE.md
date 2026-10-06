@@ -39,3 +39,16 @@
 - Seplos BMS: RS485 RX34/TX35 @9600.
 - DTSU666 meter: RS485 RX19/TX18 @9600, import-positive sign convention.
 - API at https://ems.ef-it.nl — see API_DOCUMENTATION.md.
+
+## Web UI / OTA / settings
+
+- `tasks/websrv.cpp` owns the HTTP server (built-in `WebServer`, sync) and
+  ArduinoOTA; a dedicated low-priority task pumps `handleClient()` at 2ms.
+  The task waits for WiFi internally — start it from setup() unconditionally.
+- Every route (incl. the `/update` POST handlers) requires basic auth
+  (user "admin", `OTA_PASSWORD` from config-secrets.h).
+- HTML pages live in `tasks/web-pages.h` as PROGMEM raw literals with
+  `%PLACEHOLDER%` substitution via `renderPage(page, "KEY|value|...")`.
+- Runtime-tunable settings: `classes/settings-store.*` (NVS namespace
+  `ems_web`). The grid controller reads `settingsStore.get()` live each
+  cycle — compile-time constants in config.h are only the defaults.

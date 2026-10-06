@@ -9,6 +9,7 @@
 #include "tasks/display.h"
 #include "tasks/seplos-bms.h"
 #include "tasks/meter.h"
+#include "tasks/websrv.h"
 
 void setup() {
     #if DEBUG == true
@@ -77,6 +78,7 @@ void setup() {
     displaySetup();
     setup_SeplosBMS();
     setup_Meter();
+    setup_WebServer();   // web UI (status/settings/OTA) — task waits for WiFi internally
 
     Console0.printf("%d [MAIN] All tasks are initialized\n",millis());
     Console0.printf("%d [MAIN] Serial: press 'd' or 'v' to cycle API debug (0=min 1=normal 2=verbose)\n", millis());

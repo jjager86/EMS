@@ -72,8 +72,7 @@
 #define NTP_OFFSET_SECONDS 3600
 #define NTP_UPDATE_INTERVAL_MS 60000
 
-// * The password used for OTA
-#define OTA_PASSWORD OTA_PASSWORD  // from config-secrets.h
+// * OTA + web UI auth password (from config-secrets.h, username "admin")
 #define SCREEN_WIDTH 128 // OLED display width, in pixels
 #define SCREEN_HEIGHT 32 // OLED display height, in pixels
 #define OLED_RESET     -1 // Reset pin # (or -1 if sharing Arduino reset pin)
