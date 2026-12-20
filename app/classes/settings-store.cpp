@@ -30,6 +30,15 @@ void SettingsStore::begin() {
         s = defaults;
     }
     prefs.end();
+    // Preserve saved zero/positive user choices. Legacy negative local targets
+    // cannot authorize export: migrate only that key to the new import reserve.
+    // No blanket reset (PI tuning, enable state and debug level remain intact).
+    if (s.gridDefaultTargetW < 0 || s.gridDefaultTargetW > MAX_POWER) {
+        s.gridDefaultTargetW = defaults.gridDefaultTargetW;
+        prefs.begin("ems_web", false);
+        prefs.putInt("gridTarget", s.gridDefaultTargetW);
+        prefs.end();
+    }
 }
 
 bool SettingsStore::updateGrid(float kp, float ki, float alpha, int integralMaxW,
@@ -38,7 +47,7 @@ bool SettingsStore::updateGrid(float kp, float ki, float alpha, int integralMaxW
     if (ki < 0.0f || ki > 5.0f) return false;
     if (alpha < 0.05f || alpha > 1.0f) return false;
     if (integralMaxW < 0 || integralMaxW > 10000) return false;
-    if (defaultTargetW < -MAX_POWER || defaultTargetW > MAX_POWER) return false;
+    if (defaultTargetW < 0 || defaultTargetW > MAX_POWER) return false;
 
     s.gridKp = kp;
     s.gridKi = ki;

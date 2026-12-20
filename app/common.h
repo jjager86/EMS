@@ -15,7 +15,8 @@
 #include "config/enums.h"
 #include "config/queueDefinitions.h"
 #include "globals.h"
+#include "classes/diag-console.h"
 
-#define Console0 Serial
+// Console0 is DiagConsole: UART + optional Telnet mirror + log ring.
 
 #endif  // COMMON_H

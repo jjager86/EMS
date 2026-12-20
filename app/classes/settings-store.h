@@ -14,7 +14,7 @@ struct Settings {
     float gridKi;               // integral gain
     float gridEmaAlpha;         // EMA smoothing (0..1)
     int   gridIntegralMaxW;     // anti-windup clamp (W)
-    int   gridDefaultTargetW;   // local target when cloud target absent/stale (W)
+    int   gridDefaultTargetW;   // method-0 import reserve (0..MAX_POWER W, default 100)
     bool  gridControlEnabled;   // master switch
 
     // Web UI / behavior

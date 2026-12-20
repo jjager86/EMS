@@ -52,3 +52,21 @@
 - Runtime-tunable settings: `classes/settings-store.*` (NVS namespace
   `ems_web`). The grid controller reads `settingsStore.get()` live each
   cycle — compile-time constants in config.h are only the defaults.
+
+## Remote diagnostics (agents / operators)
+
+- Structured state: `GET /api/debug` (basic auth) — method, grid source,
+  setpoints, PI/standby reason, telemetry ages, build/ELF id, recent log lines.
+  Lighter summary also on `GET /api/status`.
+- Live serial mirror: Telnet on `TELNET_PORT` (default **23**). Password prompt
+  uses the same `OTA_PASSWORD` (cleartext on LAN — keep on trusted networks).
+  One client; mirrors `Console0` (UART + inverter/BMS logs). Not a remote shell/GDB.
+- Example (replace IP/password; do not commit secrets):
+
+```bash
+curl -su admin:"$OTA_PASSWORD" http://172.16.254.30/api/debug
+# Windows PowerShell: curl.exe is fine; or Invoke-RestMethod -Uri ... -Credential ...
+telnet 172.16.254.30 23
+```
+
+- USB serial remains available: `pio device monitor -b 115200`.

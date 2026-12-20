@@ -11,7 +11,7 @@
  * the ESP32 backs off and tries again.
  */
 void keepWiFiAlive(void * parameter){
-    unsigned long startAttemptTime = millis();
+    unsigned long startAttemptTime;
     for(;;){
         if(WiFi.status() == WL_CONNECTED){
             if (wifi_laststatus == false){
@@ -31,6 +31,7 @@ void keepWiFiAlive(void * parameter){
         WiFi.mode(WIFI_STA);
         WiFi.setHostname(DEVICE_NAME);
         WiFi.begin(WIFI_NETWORK, WIFI_PASSWORD);
+        startAttemptTime = millis(); // Give every reconnect its full timeout.
 
 
         // Keep looping while we're not connected and haven't reached the timeout

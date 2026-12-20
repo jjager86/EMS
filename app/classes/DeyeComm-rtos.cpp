@@ -4,8 +4,11 @@
 #include "../config/queueDefinitions.h"
 #include "../config/enums.h"
 #include "../config/config.h"
+#include "operating-methods.h"
+#include "settings-store.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 extern QueueHandle_t APIUpdateQueue;
 
@@ -46,7 +49,7 @@ void DeyeComm::configure(uint8_t modbusId, String name, int Phase, EspSoftwareSe
     _gridPowerInvert = gridPowerInvert;
 }
 
-void DeyeComm::AttachConsole(HardwareSerial &console) { Console = &console; }
+void DeyeComm::AttachConsole(Print &console) { Console = &console; }
 
 void DeyeComm::setFieldValue(const String &mqttname, float val) {
     if (!Console) return;
@@ -65,14 +68,17 @@ void DeyeComm::setFieldValue(const String &mqttname, float val) {
             _inverterData->grid_freq = val;
         } else if (mqttname == "grid_power") {
             _inverterData->grid_power = val;
+            _inverterData->grid_power_timestamp = millis();
         } else if (mqttname == "battery_power") {
             _inverterData->battery_power = val;
+            _inverterData->battery_power_timestamp = millis();
         } else if (mqttname == "battery_voltage") {
             _inverterData->battery_voltage = val;
         } else if (mqttname == "battery_current") {
             _inverterData->battery_current = val;
         } else if (mqttname == "battery_soc") {
             _inverterData->battery_soc = static_cast<uint16_t>(val);
+            _inverterData->battery_soc_timestamp = millis();
         } else if (mqttname == "battery_soh") {
             _inverterData->battery_soh = static_cast<uint16_t>(val);
         } else if (mqttname == "battery_temp") {
@@ -209,43 +215,23 @@ void DeyeComm::RunStateCallback(void *pvParameters) {
 
 void DeyeComm::setBatteryManagement(void *pvParameters) {
     DeyeComm *_this = (DeyeComm *)pvParameters;
-    static unsigned long lastNtpNotReadyLog = 0;
     static unsigned long lastControlNoticeMs = 0;
-    const unsigned long NTP_NOT_READY_LOG_INTERVAL_MS = 10000;
 
     for (;;) {
         int fnParam = 0;
         QueueHandle_t queue = *_this->_batteryCloudDataQueue;
 
-        if (!_this->_timeClient->isTimeSet()) {
-            unsigned long now = millis();
-            if (now - lastNtpNotReadyLog >= NTP_NOT_READY_LOG_INTERVAL_MS) {
-                _this->Console->printf("%lu [DEYE_%s] NTP not ready, waiting...\n", (unsigned long)now,
-                                       _this->_I.name.c_str());
-                lastNtpNotReadyLog = now;
-            }
-            vTaskDelay(1000 / portTICK_PERIOD_MS);
-            continue;
-        }
-
-        int currentMinute = _this->_timeClient->getMinutes();
+        // Local method 0 remains available without NTP/cloud connectivity.
+        int currentMinute = _this->_timeClient->isTimeSet() ? _this->_timeClient->getMinutes() : 0;
         int currentQuarter = currentMinute / 15;
         int remainingMinutes = 15 - (currentMinute % 15);
 
-        batteryclouddata data;
-        batteryclouddata origdata;
-        if (xQueuePeek(queue, &data, pdMS_TO_TICKS(1000)) != pdPASS) {
-            // mailbox empty - no cloud data yet
-            vTaskDelay(1000 / portTICK_PERIOD_MS);
-            continue;
-        }
-        origdata = data;
+        batteryclouddata data{};
+        xQueuePeek(queue, &data, 0);
 
         data.c_soc = static_cast<float>(_this->_inverterData->battery_soc);
         data.quarter_hour_period = currentQuarter;
         float currentSoC = static_cast<float>(data.c_soc);
-        float targetSoC = static_cast<float>(data.d_soc);
-        float batteryCapacity = static_cast<float>(data.battery_capacity);
         float currentGridPower = static_cast<float>(_this->_inverterData->grid_power);
 
         if (remainingMinutes == 15) {
@@ -272,15 +258,26 @@ void DeyeComm::setBatteryManagement(void *pvParameters) {
             data.c_energyusagemutation = calculated_usage;
         }
 
-        float requiredEnergyWh = ((targetSoC - currentSoC) / 100) * batteryCapacity;
-        float remainingHours = remainingMinutes / 60.0f;
-        float powerForRemainingTime = (remainingHours > 0) ? (requiredEnergyWh / remainingHours) : 0;
-
-        const float SOC_TOLERANCE = 0.5f;
         float minSOC = (data.min_soc > 0.0f) ? data.min_soc : 30.0f;
-        float socDifference = std::fabs(currentSoC - targetSoC);
-        bool socAtTarget = (socDifference <= SOC_TOLERANCE);
-        int powerToBattery = static_cast<int>(data.calc_batteryload);
+        float maxSOC = (data.max_soc > 0.0f) ? data.max_soc : 95.0f;
+        const OperatingDecision decision = selectOperatingMethod(data.control_mode,
+            data.target_grid_power_w, data.timestamp, millis(), CLOUD_TARGET_STALE_MS,
+            settingsStore.get().gridDefaultTargetW);
+        const inverterdata &inv = *_this->_inverterData;
+        const unsigned long now = millis();
+        // Prefer fresh DTSU666; else inverter grid_power. Stale/missing -> None.
+        const GridMeasure grid = resolveControlGridW(
+            now, meterdata_obj.lastvalue, meterdata_obj.pt,
+            meterdata_obj.pa, meterdata_obj.pb, meterdata_obj.pc, METER_STALE_MS,
+            inv.grid_power_timestamp, currentGridPower, INVERTER_CONTROL_STALE_MS);
+        const float gridW = (grid.source != GridMeasureSource::None) ? grid.gridW : currentGridPower;
+        bool telemetryFresh = inv.battery_power_timestamp > 0 &&
+            now - inv.battery_power_timestamp < INVERTER_CONTROL_STALE_MS &&
+            inv.battery_soc_timestamp > 0 && now - inv.battery_soc_timestamp < INVERTER_CONTROL_STALE_MS &&
+            inv.battery_soc <= 100 && grid.source != GridMeasureSource::None;
+        float requestedW = limitBatteryExport(gridW + inv.battery_power - decision.targetGridW,
+            gridW, inv.battery_power, telemetryFresh, decision.batteryExportAllowed, decision.targetGridW);
+        int powerToBattery = static_cast<int>(std::max(float(-MAX_POWER), std::min(float(MAX_POWER), requestedW)));
 
         if (currentSoC < minSOC) {
             float socDeficit = minSOC - currentSoC;
@@ -289,17 +286,11 @@ void DeyeComm::setBatteryManagement(void *pvParameters) {
             if (powerToBattery > minChargePower) {
                 powerToBattery = minChargePower;
             }
-        } else if (socAtTarget) {
+        } else if ((currentSoC <= minSOC && powerToBattery > 0) ||
+                   (currentSoC >= maxSOC && powerToBattery < 0)) {
             powerToBattery = 0;
         }
-
-        if (data.calc_batteryload == 0.0 && data.timestamp == 0 && !socAtTarget) {
-            if (requiredEnergyWh > 0) {
-                powerToBattery = static_cast<int>(powerForRemainingTime);
-            } else if (requiredEnergyWh < 0) {
-                powerToBattery = static_cast<int>(powerForRemainingTime);
-            }
-        }
+        if (!telemetryFresh) powerToBattery = 0;
 
         if (powerToBattery > 0) {
             fnParam = std::min(powerToBattery, MAX_POWER);
@@ -319,6 +310,25 @@ void DeyeComm::setBatteryManagement(void *pvParameters) {
             controlState.requested_batteryload = data.requested_batteryload;
             controlState.last_setpoint = fnParam;
             controlState.timestamp = millis();
+            controlState.method = static_cast<int>(decision.method);
+            controlState.grid_source = static_cast<uint8_t>(grid.source);
+            controlState.grid_w = gridW;
+            controlState.control_w = (grid.source != GridMeasureSource::None) ? grid.controlW : gridW;
+            controlState.target_grid_w = decision.targetGridW;
+            controlState.pi_integral_w = 0.0f;
+            controlState.smoothed_grid_w = NAN;
+            controlState.raw_setpoint = powerToBattery;
+            controlState.telemetry_fresh = telemetryFresh;
+            controlState.export_allowed = decision.batteryExportAllowed;
+            controlState.grid_ctl_enabled = false;
+            controlState.cloud_target_fresh = (decision.method == OperatingMethod::GridTarget);
+            controlState.cloud_control_mode = data.control_mode;
+            controlState.cloud_target_w = data.target_grid_power_w;
+            controlState.cloud_received_at = data.timestamp;
+            const char *reason = !telemetryFresh ? "telemetry_stale"
+                : (fnParam == 0 ? "standby_or_zero" : "deye_telemetry_only");
+            strncpy(controlState.reason, reason, sizeof(controlState.reason) - 1);
+            controlState.reason[sizeof(controlState.reason) - 1] = '\0';
             xSemaphoreGive(controlStateMutex);
         }
 

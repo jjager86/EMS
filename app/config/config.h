@@ -25,16 +25,17 @@
 // ---------------------------------------------------------------------------
 #define GRID_CONTROL_ENABLED true      // master switch for the closed loop
 
-// Local default target when the cloud target is absent/stale (W, import
-// positive; 0 = zero export). Cloud target_grid_power_w overrides.
-#define GRID_DEFAULT_TARGET_W 0
+// Local household target (W, import positive). Negative local settings are
+// clamped to zero; only a fresh explicit API grid target may request export.
+#define GRID_DEFAULT_TARGET_W 100
 
-#define CLOUD_TARGET_STALE_MS 1800000  // 30 min: cloud setpoint older -> fall back to local default
+#define CLOUD_TARGET_STALE_MS 1800000  // 30 min: expired API method -> self-consumption
+#define INVERTER_CONTROL_STALE_MS 30000 // stale grid/battery/SOC samples -> standby
 #define GRID_CTL_EMA_ALPHA 0.6         // EMA smoothing on measured grid sum (0..1)
 #define GRID_CTL_KP 0.8                // proportional gain (W setpoint per W error)
 #define GRID_CTL_KI 0.05               // integral gain (W setpoint per W error per second)
 #define GRID_CTL_INTEGRAL_MAX_W 3000   // anti-windup clamp on the integral term (W)
-#define METER_STALE_MS 5000            // meter data older -> fall back to single-phase feedforward
+#define METER_STALE_MS 5000            // meter data older -> fall back to inverter grid_power
 
 /**
  * Set this to false to disable Serial logging
@@ -45,6 +46,11 @@
 
 // Shown on the OLED splash screen at boot (build date/time come from __DATE__/__TIME__)
 #define FIRMWARE_VERSION "v1.2.0"
+
+// Remote serial mirror (DiagConsole Telnet). Cleartext on LAN; auth = OTA password.
+#ifndef TELNET_PORT
+#define TELNET_PORT 23
+#endif
 
 // **********************************
 // * WiFi Settings                  *

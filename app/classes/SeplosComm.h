@@ -68,7 +68,7 @@ public:
     SeplosComm();
     void configure(EspSoftwareSerial::UART &serial, uint8_t bmsAddress, String bmsName, bool &serialClaimed);
     void start(int core);
-    void AttachConsole(HardwareSerial &console);
+    void AttachConsole(Print &console);
     bool readBasicInfo(SeplosBMSData &data);
     bool readCellVoltages(SeplosBMSData &data);
     bool readTemperatures(SeplosBMSData &data);
@@ -78,7 +78,7 @@ public:
 private:
     EspSoftwareSerial::UART *_Serial;
     bool *_SerialClaimed;
-    HardwareSerial *Console;
+    Print *Console;
     uint8_t _bmsAddress;
     String _bmsName;
     SeplosBMSData _lastData;

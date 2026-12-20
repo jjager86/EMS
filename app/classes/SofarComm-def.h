@@ -38,6 +38,8 @@
 #define SOFAR_REG_GRIDV		0x048D
 #define SOFAR_REG_GRIDA		0x048E
 #define SOFAR_REG_GRIDFREQ	0x0484
+// ActivePower_PCC_Total: raw Modbus is export/sell positive; setFieldValue negates
+// into inverterData.grid_power (import positive).
 #define SOFAR_REG_GRIDW	    0x0488
 
 
@@ -47,6 +49,8 @@
 
 #define SOFAR_REG_BATTV		0x604
 #define SOFAR_REG_BATTA		0x605
+// Power_Bat1: raw Modbus is charge positive; setFieldValue negates into
+// inverterData.battery_power (discharge positive, matching API setpoints).
 #define SOFAR_REG_BATTW		0x606
 #define SOFAR_REG_BATTTEMP	0x607
 #define SOFAR_REG_BATTSOC	0x608
@@ -151,6 +155,11 @@ struct mqtt_status_register
 
 struct inverterdata {
     unsigned long timestamp;
+    // Independent timestamps: unrelated successful reads cannot keep stale
+    // control-critical measurements alive after partial Modbus failures.
+    unsigned long grid_power_timestamp;
+    unsigned long battery_power_timestamp;
+    unsigned long battery_soc_timestamp;
     uint16_t operational_state;
     float grid_voltage;
     float grid_current;

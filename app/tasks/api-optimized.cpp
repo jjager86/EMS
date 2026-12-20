@@ -5,6 +5,8 @@
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include "config/debug_level.h"
+#include "classes/operating-methods.h"
+#include <cmath>
 
 #include "tasks/sofarcomm.h"   // batteryCloudDataQueue, APIUpdateQueue externs
 
@@ -207,10 +209,19 @@ void saveAPICredentials() {
     preferences.end();
 }
 
+// Revoke selection without refreshing its lease or overwriting safety bounds.
+// Only the API task writes the command mailbox.
+static void revokeOperatingMethod() {
+    batteryCloudData.control_mode = static_cast<int>(OperatingMethod::SelfConsumption);
+    batteryCloudData.target_grid_power_w = 0.0f;
+    if (batteryCloudDataQueue != NULL) xQueueOverwrite(batteryCloudDataQueue, &batteryCloudData);
+}
+
 /**
  * Clear auth token (used on 401 errors)
  */
 void clearAuthToken() {
+    revokeOperatingMethod();
     ems_apiconfig.authToken = "";
     preferences.begin(NVS_NAMESPACE, false);
     preferences.remove("auth_token");
@@ -486,6 +497,7 @@ String getnextQuarterHour() {
     
     if (WiFi.status() != WL_CONNECTED) {
         updateAPIStatus(false, false, "GETNEXTQUARTER", "WiFi Disconnected");
+        revokeOperatingMethod();
         ems_apiconfig.pending = 0;
         return "";
     }
@@ -595,6 +607,7 @@ String getnextQuarterHour() {
         response = http.getString();
         
         logAPIResponse("GETNEXTQUARTER", httpCode, response, requestDuration);
+        if (httpCode != 200) revokeOperatingMethod();
         
         if (httpCode == 200) {
             JsonDocument doc;
@@ -602,13 +615,14 @@ String getnextQuarterHour() {
             
             if (error) {
                 updateAPIStatus(false, false, "GETNEXTQUARTER", "JSON Parse Error");
+                revokeOperatingMethod();
                 Console0.printf("%d [API] JSON parse error: %s\n", millis(), error.c_str());
                 retryCount++;
                 http.end();
                 continue;
             }
             
-            if (doc.containsKey("gridload")) {
+            if (doc["gridload"].is<float>() && std::isfinite(doc["gridload"].as<float>())) {
                 batteryCloudData.timestamp = millis();
                 batteryCloudData.calc_gridload = doc["gridload"].as<float>();
                 batteryCloudData.calc_localload = doc["localload"].as<float>();
@@ -617,12 +631,24 @@ String getnextQuarterHour() {
                 batteryCloudData.d_soc = doc["soc"].as<int>();
                 batteryCloudData.cur_tariff = doc["tariff"].as<float>();
                 batteryCloudData.battery_capacity = doc["batterycap"].as<float>();
-                // Get min_soc and max_soc from API response (default to 30.0 and 95.0 if not provided)
-                batteryCloudData.min_soc = doc.containsKey("min_soc") ? doc["min_soc"].as<float>() : 30.0f;
-                batteryCloudData.max_soc = doc.containsKey("max_soc") ? doc["max_soc"].as<float>() : 95.0f;
-                batteryCloudData.target_grid_power_w = doc.containsKey("target_grid_power_w") ? doc["target_grid_power_w"].as<float>() : (batteryCloudData.calc_gridload * 1000.0f);
-                const char* controlMode = doc.containsKey("control_mode") ? (doc["control_mode"].as<const char*>() ? doc["control_mode"].as<const char*>() : "") : "";
-                batteryCloudData.control_mode = (strcmp(controlMode, "grid_target") == 0) ? 1 : 0;
+                // Keep SOC bounds valid even when optional fields are malformed.
+                batteryCloudData.min_soc = doc["min_soc"].is<float>() ? doc["min_soc"].as<float>() : 30.0f;
+                batteryCloudData.max_soc = doc["max_soc"].is<float>() ? doc["max_soc"].as<float>() : 95.0f;
+                if (!std::isfinite(batteryCloudData.min_soc) || !std::isfinite(batteryCloudData.max_soc) ||
+                    batteryCloudData.min_soc < 0 || batteryCloudData.max_soc > 100 ||
+                    batteryCloudData.min_soc >= batteryCloudData.max_soc) {
+                    batteryCloudData.min_soc = 30.0f;
+                    batteryCloudData.max_soc = 95.0f;
+                }
+                // Reuse the established control_mode contract. A batteryload or
+                // legacy gridload alone is NOT explicit permission to export.
+                batteryCloudData.control_mode = static_cast<int>(OperatingMethod::SelfConsumption);
+                batteryCloudData.target_grid_power_w = 0.0f;
+                if (doc["control_mode"] == "grid_target" && doc["target_grid_power_w"].is<float>() &&
+                    std::isfinite(doc["target_grid_power_w"].as<float>())) {
+                    batteryCloudData.control_mode = static_cast<int>(OperatingMethod::GridTarget);
+                    batteryCloudData.target_grid_power_w = doc["target_grid_power_w"].as<float>();
+                }
                 
                 xQueueOverwrite(batteryCloudDataQueue, &batteryCloudData);
                 
@@ -642,6 +668,7 @@ String getnextQuarterHour() {
                 success = true;
             } else {
                 updateAPIStatus(false, false, "GETNEXTQUARTER", "No Grid Data");
+                revokeOperatingMethod();
                 Console0.printf("%d [API] Invalid response structure\n", millis());
                 retryCount++;
             }
@@ -672,9 +699,10 @@ String getnextQuarterHour() {
     }
     
     ems_apiconfig.pending = 0;
+    if (!success) revokeOperatingMethod();
     
     if (!success && cachedQuarterHourResponse.valid) {
-        // Use stale cache if available
+        // Diagnostic return only: never republish cache or renew export permission.
         Console0.printf("%d [API] Using stale cached response due to API failure\n", millis());
         return cachedQuarterHourResponse.data;
     }
@@ -1155,6 +1183,7 @@ void APIhandler(void * parameter) {
                 }
             }
         } else {
+            revokeOperatingMethod();
             Console0.printf("%d [API] ⚠ WiFi disconnected, waiting for reconnection...\n", millis());
             // Check queue during WiFi wait
             for (int i = 0; i < 5; i++) {

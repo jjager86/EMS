@@ -79,9 +79,12 @@ void setup() {
     setup_SeplosBMS();
     setup_Meter();
     setup_WebServer();   // web UI (status/settings/OTA) — task waits for WiFi internally
+    Console0.startTelnetTask(TELNET_PORT);  // LAN log mirror (password = OTA password)
 
     Console0.printf("%d [MAIN] All tasks are initialized\n",millis());
     Console0.printf("%d [MAIN] Serial: press 'd' or 'v' to cycle API debug (0=min 1=normal 2=verbose)\n", millis());
+    Console0.printf("%d [MAIN] Telnet debug console on port %u (LAN cleartext; OTA password)\n",
+                    millis(), (unsigned)TELNET_PORT);
 }
 
 void processSerialDebugCommand(void) {

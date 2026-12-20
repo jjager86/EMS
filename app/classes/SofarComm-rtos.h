@@ -23,7 +23,7 @@ public:
                  NTPClient &timeClient, inverterdata &inverterData,
                  QueueHandle_t &batteryCloudDataQueue);
   void start(int core);
-  void AttachConsole(HardwareSerial &console);
+  void AttachConsole(Print &console);
   void setFieldValue(const String& mqttname, float val);
 
 private:
@@ -31,7 +31,7 @@ private:
     bool *_SerialClaimed;
     ModbusMaster _Modbus;
     EspSoftwareSerial::UART *_Serial;
-    HardwareSerial *Console;
+    Print *Console;
     int lastPowerToBattery;
     unsigned long lastModeChangeMs;
     QueueHandle_t *_batteryCloudDataQueue;

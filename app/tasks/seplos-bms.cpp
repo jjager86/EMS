@@ -267,7 +267,7 @@ void SeplosBMSTask(void *parameter) {
             bmsInstances[i] = new SeplosComm();
             // Signature: configure(serial, bmsAddress, bmsName, serialClaimed)
             bmsInstances[i]->configure(SeplosBMSSerial, bmsConfigs[i].rs485Address, bmsConfigs[i].name, SeplosBMSSerialClaimed);
-            bmsInstances[i]->AttachConsole(Serial);
+            bmsInstances[i]->AttachConsole(Console0);
             bmsInstances[i]->start(1);  // Start on core 1
             
             Console0.printf("%d [BMS] Initialized BMS %d (addr=%d)\n", 

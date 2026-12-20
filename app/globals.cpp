@@ -8,7 +8,7 @@ APIconfig ems_apiconfig;
 int g_api_debug_level = 1;
 
 // Control-loop derived state (writer: battery-control task)
-ControlState controlState = {0, 0, 0, 0.0f, 0.0f, 0, 0};
+ControlState controlState = {};
 SemaphoreHandle_t controlStateMutex = NULL;
 
 // RS485 bus mutexes — created in setup() before any task starts

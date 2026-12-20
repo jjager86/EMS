@@ -25,14 +25,14 @@ public:
                    inverterdata &inverterData, QueueHandle_t &batteryCloudDataQueue,
                    bool gridPowerInvert);
     void start(int core);
-    void AttachConsole(HardwareSerial &console);
+    void AttachConsole(Print &console);
 
 private:
     Inverter _I;
     bool *_SerialClaimed;
     ModbusMaster _Modbus;
     EspSoftwareSerial::UART *_Serial;
-    HardwareSerial *Console;
+    Print *Console;
     QueueHandle_t *_batteryCloudDataQueue;
     inverterdata *_inverterData;
     NTPClient *_timeClient;

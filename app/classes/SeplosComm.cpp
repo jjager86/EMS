@@ -19,7 +19,7 @@ void SeplosComm::configure(EspSoftwareSerial::UART &serial, uint8_t bmsAddress, 
     _lastData.connected = false;
 }
 
-void SeplosComm::AttachConsole(HardwareSerial &console) {
+void SeplosComm::AttachConsole(Print &console) {
     Console = &console;
 }
 

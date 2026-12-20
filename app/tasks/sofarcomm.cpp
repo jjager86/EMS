@@ -95,13 +95,14 @@ bool fetchInverterConfig() {
     return inverterCount > 0;
 }
 
-// Deferred inverter bring-up: setup_SofarComm() previously fetched inventory
-// in setup() BEFORE WiFi/auth existed, so the Modbus address always fell back
-// to the default (12). This task waits for connectivity (same pattern as
-// SeplosBMSTask), then fetches inventory and starts the driver with the real
-// address. Inverter polling starts up to ~30s later at boot.
+// Deferred inverter bring-up waits briefly for inventory, then uses the existing
+// default address if offline so local method 0 does not depend on cloud access.
 static void inverterStartupTask(void *parameter) {
-    while (WiFi.status() != WL_CONNECTED || ems_apiconfig.authToken.length() == 0) {
+    // Inventory is optional for method 0. Do not wait forever for cloud auth
+    // before starting local household control with the established bus defaults.
+    const unsigned long startedAt = millis();
+    while ((WiFi.status() != WL_CONNECTED || ems_apiconfig.authToken.length() == 0) &&
+           millis() - startedAt < 30000) {
         vTaskDelay(1000 / portTICK_PERIOD_MS);
     }
 
@@ -125,17 +126,20 @@ static void inverterStartupTask(void *parameter) {
     Console0.printf("%d [INVERTER] Deye driver selected (compile-time)\n", millis());
     Inverter1.configure(modbusAddr, invName.c_str(), 1, SofarSerial, SofarSerialClaimed,
                         timeClient, inverterData, batteryCloudDataQueue, DEYE_GRID_POWER_INVERT);
-    Inverter1.AttachConsole(Serial);
+    Inverter1.AttachConsole(Console0);
     Inverter1.start(1);
 #else
     Console0.printf("%d [INVERTER] Sofar driver selected (compile-time)\n", millis());
     SofarInv1.configure(modbusAddr, invName.c_str(), 1, SofarSerial, SofarSerialClaimed,
                        timeClient, inverterData, batteryCloudDataQueue);
-    SofarInv1.AttachConsole(Serial);
+    SofarInv1.AttachConsole(Console0);
     SofarInv1.start(1);
 #endif
 
     Console0.printf("%d [INVERTER] Setup complete\n", millis());
+
+    // One-shot bring-up task: FreeRTOS tasks must not return (A0=0 -> IllegalInstruction).
+    vTaskDelete(NULL);
 }
 
 void setup_SofarComm() {

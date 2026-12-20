@@ -5,8 +5,10 @@
 #include "../globals.h"
 #include "rs485_lock.h"
 #include "settings-store.h"
+#include "operating-methods.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 SofarComm::SofarComm(){}
 
@@ -47,15 +49,22 @@ void SofarComm::setFieldValue(const String& mqttname, float val) {
         } else if (mqttname == "grid_freq") {
             this->_inverterData->grid_freq = val;
         } else if (mqttname == "grid_power") {
-            this->_inverterData->grid_power = val;
+            // Sofar 0x0488 ActivePower_PCC_Total is export/sell positive.
+            // Normalize to EMS import-positive (matches DTSU666 / target_grid_power_w).
+            this->_inverterData->grid_power = -val;
+            this->_inverterData->grid_power_timestamp = millis();
         } else if (mqttname == "battery_power") {
-            this->_inverterData->battery_power = val;
+            // Sofar 0x0606 Power_Bat1 is charge positive / discharge negative.
+            // Normalize to EMS/API discharge-positive (same as battery setpoint).
+            this->_inverterData->battery_power = -val;
+            this->_inverterData->battery_power_timestamp = millis();
         } else if (mqttname == "battery_voltage") {
             this->_inverterData->battery_voltage = val;
         } else if (mqttname == "battery_current") {
             this->_inverterData->battery_current = val;
         } else if (mqttname == "battery_soc") {
             this->_inverterData->battery_soc = static_cast<uint16_t>(val);
+            this->_inverterData->battery_soc_timestamp = millis();
         } else if (mqttname == "battery_soh") {
             this->_inverterData->battery_soh = static_cast<uint16_t>(val);
         } else if (mqttname == "battery_temp") {
@@ -91,7 +100,7 @@ void SofarComm::setFieldValue(const String& mqttname, float val) {
 }
 
 
-void SofarComm::AttachConsole(HardwareSerial &console)
+void SofarComm::AttachConsole(Print &console)
 {
 	Console = &console;
 }
@@ -192,9 +201,8 @@ void SofarComm::UpdateInvStatus(String status, int conn_status)
 
 void SofarComm::setBatteryManagement(void* pvParameters) {
     SofarComm *_this = (SofarComm *) pvParameters;
-    static unsigned long lastNtpNotReadyLog = 0;
     static float gridIntegralW = 0.0f;  // PI integrator for grid-sum control
-    const unsigned long NTP_NOT_READY_LOG_INTERVAL_MS = 10000;  // Log at most every 10s
+    bool hasAppliedSetpoint = false; // force initial standby write, even at 0 W
 
     for (;;) {
         String cmd;
@@ -223,58 +231,38 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		}*/
 
         
-		int retryCount = 0;
-		if (!_this->_timeClient->isTimeSet()) {
-			unsigned long now = millis();
-			if (now - lastNtpNotReadyLog >= NTP_NOT_READY_LOG_INTERVAL_MS) {
-				_this->Console->printf("%lu [SOFAR_%s] NTP not ready, waiting...\n", (unsigned long)now, _this->_I.name.c_str());
-				lastNtpNotReadyLog = now;
-			}
-			vTaskDelay(1000 / portTICK_PERIOD_MS);
-			continue;
-		}
-
-		int currentMinute = _this->_timeClient->getMinutes();
+		// NTP is needed for quarter-hour accounting, not local power safety.
+		int currentMinute = _this->_timeClient->isTimeSet() ? _this->_timeClient->getMinutes() : 0;
 		int currentQuarter = currentMinute / 15;  // 0-3 for quarter-hour periods
 		int remainingMinutes = 15 - (currentMinute % 15);  // Calculate how many minutes are left in this quarter-hour
 		int remainingMinutesInHour = 60 - currentMinute;   // Calculate how many minutes are left in this hour
 
-          // Variable to hold the received data
-        batteryclouddata data;
-		batteryclouddata origdata;
-
-        // Receive data from the queue
-        if (xQueueReceive(queue, &data, portMAX_DELAY) != pdPASS) {
-            _this->Console->println("Failed to receive batteryCloudData from queue");
-            continue;
-        }
-
-		origdata = data;
+        // Peek every cycle: cloud commands are a mailbox, not work items.
+        // An empty mailbox starts in local method 0 without waiting for the API.
+        batteryclouddata data{};
+        xQueuePeek(queue, &data, 0);
 
         // Use the received data
 		data.c_soc = static_cast<float>(_this->_inverterData->battery_soc);
 		data.quarter_hour_period = currentQuarter;  // Set current quarter-hour period
         float currentSoC = static_cast<float>(data.c_soc);  // Current SoC
         float targetSoC = static_cast<float>(data.d_soc);    // Target SoC for the next quarter-hour
-        float batteryCapacity = static_cast<float>(data.battery_capacity); // Battery capacity in watt-hours (example)
-
 		
 		 
 
-		// Use grid_power (current power in W) for energy usage calculation
-		// grid_power: positive = importing from grid, negative = exporting to grid
+		// Use normalized grid_power (import positive) for energy usage calculation.
 		float currentGridPower = static_cast<float>(_this->_inverterData->grid_power);
 		
 		// Check if we're at the start of a new quarter-hour (remainingMinutes == 15)
 		if (remainingMinutes == 15){
-			_this->Console->printf("%d [SOFAR_%s] New quarter-hour (period %d), initiate new usage counter\n",millis(), _this->_I.name, currentQuarter);
+			_this->Console->printf("%d [SOFAR_%s] New quarter-hour (period %d), initiate new usage counter\n",millis(), _this->_I.name.c_str(), currentQuarter);
 			_this->loadPowerHourStart = currentGridPower;
 			_this->loadPowerHourStartMin = 15 - remainingMinutes;  // Reset to 0 for quarter-hour
 			data.i_soc = data.c_soc;
 			
 		} else {
 			if (_this->loadPowerHourStart == 0){
-				_this->Console->printf("%d [SOFAR_%s] No loadPowerHourStart, initiate new usage counter on minute %d (quarter %d)\n",millis(), _this->_I.name, currentMinute % 15, currentQuarter);
+				_this->Console->printf("%d [SOFAR_%s] No loadPowerHourStart, initiate new usage counter on minute %d (quarter %d)\n",millis(), _this->_I.name.c_str(), currentMinute % 15, currentQuarter);
 				_this->loadPowerHourStart = currentGridPower;
 				_this->loadPowerHourStartMin = 15 - remainingMinutes;
 			}
@@ -284,7 +272,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		
 		if (data.i_soc == 0){
 			data.i_soc = data.c_soc;
-			_this->Console->printf("%d [SOFAR_%s] set iSOC to %d from cSOC %d\n",millis(), _this->_I.name,data.i_soc,data.c_soc);
+			_this->Console->printf("%d [SOFAR_%s] set iSOC to %d from cSOC %d\n",millis(), _this->_I.name.c_str(),data.i_soc,data.c_soc);
 
 		}
 
@@ -292,7 +280,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 
 		// Calculate energy usage for quarter-hour periods using average grid power
 		// EnergyUsage should be in kW (power), representing current/expected power consumption
-		// grid_power: positive = importing from grid (consuming), negative = exporting to grid (producing)
+		// grid_power is import-positive after Sofar register normalization.
 		if (((15 - remainingMinutes) - _this->loadPowerHourStartMin) >= 2){
 			// Calculate average power over the elapsed period for better accuracy
 			float elapsedMinutes = (15 - remainingMinutes) - _this->loadPowerHourStartMin;
@@ -302,7 +290,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 			calculated_usage = averagePower / 1000.0; // Convert W to kW
 			
 			_this->Console->printf("%d [SOFAR_%s] EnergyUsage calculated: %.3f kW (avg power: %.0fW over %.1f min)\n", 
-			                        millis(), _this->_I.name, calculated_usage, averagePower, elapsedMinutes);
+			                        millis(), _this->_I.name.c_str(), calculated_usage, averagePower, elapsedMinutes);
 			
 			data.c_energyusagemutation = calculated_usage;
 			
@@ -311,7 +299,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 			calculated_usage = currentGridPower / 1000.0; // Convert W to kW (instantaneous power)
 			data.c_energyusagemutation = calculated_usage;
 			_this->Console->printf("%d [SOFAR_%s] Using current grid_power for EnergyUsage: %.3f kW (insufficient elapsed time: %d min)\n", 
-			                        millis(), _this->_I.name, calculated_usage, (15 - remainingMinutes) - _this->loadPowerHourStartMin);
+			                        millis(), _this->_I.name.c_str(), calculated_usage, (15 - remainingMinutes) - _this->loadPowerHourStartMin);
 		}
 		
 
@@ -320,18 +308,6 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		//data.c_energyusagemutation = ((currentPowerUsage - _this->loadPowerHourStart) / static_cast<float>(((60 - remainingMinutes) - _this->loadPowerHourStartMin) / (60 - _this->loadPowerHourStartMin)));
 		// Local load calculation details (verbose - disabled for production)
 
-        // Calculate the amount of energy (in Wh) needed to reach the target SoC
-        float requiredEnergyWh = ((targetSoC - currentSoC) / 100) * batteryCapacity;
-
-        // Calculate the power required for the remaining minutes in this quarter-hour
-        // Power (W) = Energy (Wh) / Time (h)
-        // Convert remainingMinutes to hours: remainingMinutes / 60.0
-        float remainingHours = remainingMinutes / 60.0f;
-        float powerForRemainingTime = (remainingHours > 0) ? (requiredEnergyWh / remainingHours) : 0;  // Adjust power based on remaining minutes
-
-        // Get the available solar energy in Watts
-        int solarEnergyAvailable = 0;//_this->batteryCloudData->calc_solarload;
-
         // API setpoint is power in W for quarter-hour (target SOC = end of kwartier, not end of hour)
         _this->Console->printf("%lu [SOFAR_%s] SOC %d%%->%d%% API Setpoint: %.0fW, grid target: %.0fW, mode: %d\n",
 		                        static_cast<unsigned long>(millis()),
@@ -339,47 +315,54 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		                        (int)currentSoC, (int)targetSoC, data.calc_batteryload,
 		                        data.target_grid_power_w, data.control_mode);
 		
-        // Check if SOC is already at target (within tolerance)
-        // If current and target SOC are the same or very close, no charge/discharge needed
-        const float SOC_TOLERANCE = 0.5; // 0.5% tolerance
-        // Use min_soc from API response (battery settings), default to 30.0 if not set
+        // Use API SOC limits; safe defaults apply before the first response.
         float minSOC = (data.min_soc > 0.0f) ? data.min_soc : 30.0f;
         float maxSOC = (data.max_soc > 0.0f) ? data.max_soc : 95.0f;
-        float socDifference = std::fabs(currentSoC - targetSoC);
-        bool socAtTarget = (socDifference <= SOC_TOLERANCE);
         
-        // Negative values = charge (power into battery), Positive values = discharge (power from battery). Setpoint is power in W for quarter-hour.
-        int powerToBattery = static_cast<int>(data.calc_batteryload);
-        bool gridTargetMode = (data.control_mode == 1);
-        if (gridTargetMode) {
-            // ----- Grid-sum stabilization: drive L1+L2+L3 to the target -----
-            // Target selection: cloud target when fresh, else the local default
-            // (0 W = zero export). Import is positive everywhere.
+        // Method 0 always follows household demand. Only a fresh explicit API
+        // grid target can select method 1 and authorize a negative grid target.
+        const Settings &st = settingsStore.get();
+        const OperatingDecision decision = selectOperatingMethod(data.control_mode,
+            data.target_grid_power_w, data.timestamp, millis(), CLOUD_TARGET_STALE_MS,
+            st.gridDefaultTargetW);
+        int powerToBattery = 0;
+        float diagSmoothedW = NAN;
+        float diagGridW = 0.0f;
+        float diagControlW = 0.0f;
+        uint8_t diagGridSource = static_cast<uint8_t>(GridMeasureSource::None);
+        const char *diagReason = "ok";
+        {
             static float lastTargetW = NAN;
-            const Settings &st = settingsStore.get();
-            float targetW = st.gridDefaultTargetW;
-            bool cloudTargetFresh = (millis() - data.timestamp) < CLOUD_TARGET_STALE_MS
-                                    && data.timestamp > 0;
-            if (cloudTargetFresh) {
-                targetW = data.target_grid_power_w;
-            }
+            static float smoothedSumW = NAN;
+            float targetW = decision.targetGridW;
+            bool cloudTargetFresh = decision.method == OperatingMethod::GridTarget;
             // Target change resets the PI integrator (prevents stale windup)
             if (isnan(lastTargetW) || fabsf(lastTargetW - targetW) > 1.0f) {
                 gridIntegralW = 0.0f;
                 lastTargetW = targetW;
             }
 
-            bool meterFresh = (millis() - meterdata_obj.lastvalue) < METER_STALE_MS
-                              && meterdata_obj.lastvalue > 0;
-            if (st.gridControlEnabled && meterFresh) {
-                // Closed loop on the 3-phase sum. The single-phase inverter on
-                // L1 automatically compensates whatever flows on L2/L3.
-                float measuredSumW = meterdata_obj.pa + meterdata_obj.pb + meterdata_obj.pc;
-                // EMA smoothing of the measurement
-                static float smoothedSumW = NAN;
-                if (isnan(smoothedSumW)) smoothedSumW = measuredSumW;
+            const unsigned long measureNow = millis();
+            const GridMeasure grid = resolveControlGridW(
+                measureNow, meterdata_obj.lastvalue, meterdata_obj.pt,
+                meterdata_obj.pa, meterdata_obj.pb, meterdata_obj.pc, METER_STALE_MS,
+                _this->_inverterData->grid_power_timestamp, currentGridPower,
+                INVERTER_CONTROL_STALE_MS);
+            diagGridSource = static_cast<uint8_t>(grid.source);
+            diagGridW = grid.gridW;
+            diagControlW = grid.controlW;
+            if (st.gridControlEnabled && grid.source != GridMeasureSource::None) {
+                // Closed loop on DTSU666 3-phase sum when fresh; otherwise on
+                // inverter-reported grid_power (single-phase / inverter PCC).
+                const float measuredSumW = grid.controlW;
+                static GridMeasureSource lastPiSource = GridMeasureSource::None;
+                if (isnan(smoothedSumW) || lastPiSource != grid.source) {
+                    smoothedSumW = measuredSumW;  // reset EMA on source change
+                    lastPiSource = grid.source;
+                }
                 smoothedSumW = st.gridEmaAlpha * measuredSumW
                                + (1.0f - st.gridEmaAlpha) * smoothedSumW;
+                diagSmoothedW = smoothedSumW;
 
                 // err > 0: importing more than target -> discharge to offset
                 float err = smoothedSumW - targetW;
@@ -390,27 +373,37 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
                 powerToBattery = (int)std::max((float)-MAX_POWER,
                                                std::min((float)MAX_POWER, raw));
 
-                _this->Console->printf("%lu [SOFAR_%s] Grid-sum PI: L1+L2+L3=%.0fW (smooth %.0fW), target %.0fW (%s), err %.0fW, I=%.0fW => battery %dW\n",
-                                       static_cast<unsigned long>(millis()),
-                                       _this->_I.name.c_str(),
+                const char *src = (grid.source == GridMeasureSource::Meter)
+                    ? "DTSU666" : "inverter";
+                _this->Console->printf("%lu [SOFAR_%s] Grid PI (%s): meas %.0fW (smooth %.0fW), target %.0fW (%s), err %.0fW, I=%.0fW => battery %dW\n",
+                                       static_cast<unsigned long>(measureNow),
+                                       _this->_I.name.c_str(), src,
                                        measuredSumW, smoothedSumW, targetW,
                                        cloudTargetFresh ? "cloud" : "local default",
                                        err, gridIntegralW, powerToBattery);
             } else {
-                // Meter absent/stale: fall back to the original single-phase
-                // feedforward formula (sum invariant NOT guaranteed then).
-                if (st.gridControlEnabled && !meterFresh && meterdata_obj.lastvalue > 0) {
-                    _this->Console->printf("%lu [SOFAR_%s] Meter stale, grid-sum control degraded to single-phase feedforward\n",
-                                           static_cast<unsigned long>(millis()),
-                                           _this->_I.name.c_str());
-                }
+                // No fresh grid sample, or grid control disabled: open-loop
+                // feedforward from the best available reading (may be stale;
+                // limitBatteryExport / telemetryFresh still fail-safe).
                 float currentBatteryPower = static_cast<float>(_this->_inverterData->battery_power);
-                float loadMinusSolar = currentGridPower + currentBatteryPower;
-                powerToBattery = static_cast<int>(loadMinusSolar - targetW);
+                const float feedforwardGridW = (grid.source != GridMeasureSource::None)
+                    ? grid.gridW : currentGridPower;
+                float loadMinusSolar = feedforwardGridW + currentBatteryPower;
+                float requestedW = loadMinusSolar - targetW;
+                powerToBattery = std::isfinite(requestedW)
+                    ? static_cast<int>(std::max(float(-MAX_POWER), std::min(float(MAX_POWER), requestedW))) : 0;
+                if (st.gridControlEnabled) {
+                    diagReason = "no_fresh_grid_feedforward";
+                    _this->Console->printf("%lu [SOFAR_%s] No fresh grid sample (meter/inverter), feedforward degraded\n",
+                                           static_cast<unsigned long>(measureNow),
+                                           _this->_I.name.c_str());
+                } else {
+                    diagReason = "grid_ctl_disabled_feedforward";
+                }
                 _this->Console->printf("%lu [SOFAR_%s] Grid target control (feedforward): grid %.0fW, battery %.0fW, load-minus-solar %.0fW, target grid %.0fW => battery setpoint %dW\n",
-                                       static_cast<unsigned long>(millis()),
+                                       static_cast<unsigned long>(measureNow),
                                        _this->_I.name.c_str(),
-                                       currentGridPower, currentBatteryPower, loadMinusSolar,
+                                       feedforwardGridW, currentBatteryPower, loadMinusSolar,
                                        targetW, powerToBattery);
             }
         }
@@ -430,15 +423,17 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
                                        _this->_I.name.c_str(),
                                        currentSoC, minSOC, std::abs(minChargePower));
                 powerToBattery = minChargePower;
+                diagReason = "soc_below_min_charge";
             }
         }
-        // If SOC is already at target and above minimum, override API setpoint to 0 (no operation needed)
+        // Upper and lower SOC bounds override every operating method.
         else if (currentSoC >= maxSOC && powerToBattery < 0) {
             _this->Console->printf("%lu [SOFAR_%s] SOC above maximum (%.2f%% >= %.2f%%), blocking charge\n",
                                    static_cast<unsigned long>(millis()),
                                    _this->_I.name.c_str(),
                                    currentSoC, maxSOC);
             powerToBattery = 0;
+            diagReason = "soc_above_max_block_charge";
         }
         else if (currentSoC <= minSOC && powerToBattery > 0) {
             _this->Console->printf("%lu [SOFAR_%s] SOC at minimum (%.2f%% <= %.2f%%), blocking discharge\n",
@@ -446,27 +441,34 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
                                    _this->_I.name.c_str(),
                                    currentSoC, minSOC);
             powerToBattery = 0;
+            diagReason = "soc_at_min_block_discharge";
         }
-        else if (!gridTargetMode && socAtTarget && std::fabs(data.calc_batteryload) <= POWER_DEADBAND_STANDBY_W) {
-            _this->Console->printf("%lu [SOFAR_%s] SOC at target (%.2f->%.2f, diff: %.2f%%), API setpoint ~0W, standby\n",
-                                   static_cast<unsigned long>(millis()),
-                                   _this->_I.name.c_str(),
-                                   currentSoC, targetSoC, socDifference);
-            powerToBattery = 0;
+        // No target-SOC fallback may override the selected method or safety
+        // bounds. Fresh power and SOC measurements are required to actuate.
+        const unsigned long sampleNow = millis();
+        const inverterdata &inv = *_this->_inverterData;
+        const GridMeasure gridForLimit = resolveControlGridW(
+            sampleNow, meterdata_obj.lastvalue, meterdata_obj.pt,
+            meterdata_obj.pa, meterdata_obj.pb, meterdata_obj.pc, METER_STALE_MS,
+            inv.grid_power_timestamp, currentGridPower, INVERTER_CONTROL_STALE_MS);
+        diagGridSource = static_cast<uint8_t>(gridForLimit.source);
+        diagGridW = gridForLimit.gridW;
+        diagControlW = gridForLimit.controlW;
+        const bool telemetryFresh = inv.battery_power_timestamp > 0 &&
+            sampleNow - inv.battery_power_timestamp < INVERTER_CONTROL_STALE_MS &&
+            inv.battery_soc_timestamp > 0 &&
+            sampleNow - inv.battery_soc_timestamp < INVERTER_CONTROL_STALE_MS &&
+            inv.battery_soc <= 100 &&
+            gridForLimit.source != GridMeasureSource::None;
+        const int rawSetpoint = powerToBattery;
+        const int limitedSetpoint = static_cast<int>(limitBatteryExport(powerToBattery,
+            gridForLimit.source != GridMeasureSource::None ? gridForLimit.gridW : currentGridPower,
+            inv.battery_power, telemetryFresh, decision.batteryExportAllowed, decision.targetGridW));
+        if (limitedSetpoint != powerToBattery) {
+            diagReason = telemetryFresh ? "export_limited" : "telemetry_stale";
         }
-        
-        // Validate that we have a valid setpoint from API
-        if (data.calc_batteryload == 0.0 && data.timestamp == 0 && !socAtTarget) {
-			_this->Console->printf("%lu [SOFAR_%s] WARNING: No API setpoint, using calculated value\n",
-                                   static_cast<unsigned long>(millis()),
-                                   _this->_I.name.c_str());
-            // Fallback to calculated value if API hasn't provided setpoint yet
-            if (requiredEnergyWh > 0) {
-                powerToBattery = static_cast<int>(powerForRemainingTime);
-            } else if (requiredEnergyWh < 0) {
-                powerToBattery = static_cast<int>(powerForRemainingTime);
-            }
-        }
+        powerToBattery = limitedSetpoint;
+        if (!telemetryFresh) gridIntegralW = 0.0f;
 
         // Anti-flapping: deadband + hysteresis + minimum dwell time between mode changes
         {
@@ -485,8 +487,10 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
             if (appliedMode == 0 && !socCritical) {
                 if (stabilizedPower < 0 && stabilizedPower > -POWER_HYSTERESIS_ACTIVATE_W) {
                     stabilizedPower = 0;
+                    diagReason = "hysteresis_standby";
                 } else if (stabilizedPower > 0 && stabilizedPower < POWER_HYSTERESIS_ACTIVATE_W) {
                     stabilizedPower = 0;
+                    diagReason = "hysteresis_standby";
                 }
             }
 
@@ -501,6 +505,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
                                        appliedPower, stabilizedPower);
                 stabilizedPower = 0;
                 requestedMode = 0;
+                diagReason = "flip_via_standby";
             }
 
             // Minimum dwell time before LEAVING standby (activation). Going to standby is
@@ -516,6 +521,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
                                            elapsed / 1000,
                                            MODE_CHANGE_MIN_INTERVAL_MS / 1000);
                     stabilizedPower = 0;
+                    diagReason = "dwell_standby";
                 }
             }
 
@@ -524,6 +530,9 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
                                        static_cast<unsigned long>(millis()),
                                        _this->_I.name.c_str(),
                                        powerToBattery, stabilizedPower, appliedPower);
+            }
+            if (classifyMode(stabilizedPower) == 0 && strcmp(diagReason, "ok") == 0) {
+                diagReason = "deadband_standby";
             }
             powerToBattery = stabilizedPower;
         }
@@ -535,7 +544,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		
         // Check if inverter is in Standby mode and needs to be woken up
         // If SOC is below minimum, we MUST charge, so wake up the inverter if needed
-        bool needsToCharge = (powerToBattery <= -POWER_HYSTERESIS_ACTIVATE_W) || (currentSoC < minSOC);
+        bool needsToCharge = telemetryFresh && ((powerToBattery <= -POWER_HYSTERESIS_ACTIVATE_W) || (currentSoC < minSOC));
         bool isInStandby = (_this->_I.RunningState == SOFAR_OPER_WAITING);
         
         // Wake up inverter from Standby if we need to charge (especially when SOC is critical)
@@ -619,13 +628,30 @@ data.requested_batteryload = static_cast<float>(fnParam);
             controlState.requested_batteryload = data.requested_batteryload;
             controlState.last_setpoint = fnParam;
             controlState.timestamp = millis();
+            controlState.method = static_cast<int>(decision.method);
+            controlState.grid_source = diagGridSource;
+            controlState.grid_w = diagGridW;
+            controlState.control_w = diagControlW;
+            controlState.target_grid_w = decision.targetGridW;
+            controlState.pi_integral_w = gridIntegralW;
+            controlState.smoothed_grid_w = diagSmoothedW;
+            controlState.raw_setpoint = rawSetpoint;
+            controlState.telemetry_fresh = telemetryFresh;
+            controlState.export_allowed = decision.batteryExportAllowed;
+            controlState.grid_ctl_enabled = st.gridControlEnabled;
+            controlState.cloud_target_fresh = (decision.method == OperatingMethod::GridTarget);
+            controlState.cloud_control_mode = data.control_mode;
+            controlState.cloud_target_w = data.target_grid_power_w;
+            controlState.cloud_received_at = data.timestamp;
+            strncpy(controlState.reason, diagReason, sizeof(controlState.reason) - 1);
+            controlState.reason[sizeof(controlState.reason) - 1] = '\0';
             xSemaphoreGive(controlStateMutex);
         }
 
 		// Sofar inverter register 0x1189 convention: positive = charge, negative = discharge (opposite of API)
 		int32_t inverterValue = -fnParam;
 
-		if (_this->lastPowerToBattery == fnParam){
+        if (hasAppliedSetpoint && _this->lastPowerToBattery == fnParam){
 			// Send update request to API queue (even if power setpoint hasn't changed)
 			// Use xQueueOverwrite to always succeed (we only care about latest SOC value)
 			int socToSend = static_cast<int>(currentSoC);
@@ -635,17 +661,7 @@ data.requested_batteryload = static_cast<float>(fnParam);
 			vTaskDelay(1000 / portTICK_PERIOD_MS);
 			continue;
 		} else {
-			const int prevApplied = _this->lastPowerToBattery;
-			_this->lastPowerToBattery = fnParam;
-
-			auto modeOf = [](int p) -> int {
-				if (p < -POWER_DEADBAND_STANDBY_W) return -1;
-				if (p > POWER_DEADBAND_STANDBY_W) return 1;
-				return 0;
-			};
-			if (modeOf(fnParam) != modeOf(prevApplied)) {
-				_this->lastModeChangeMs = millis();
-			}
+			// Applied state is updated only after a successful Modbus write.
 			
 			// Send update request to API queue when power setpoint changes
 			// Use xQueueOverwrite to always succeed (we only care about latest SOC value)
@@ -676,12 +692,7 @@ data.requested_batteryload = static_cast<float>(fnParam);
         modbus_data[5] = (uint16_t)(bup & 0xFFFF);
 
         uint8_t result;
-        for (int i = 0; i < 6; i++) {
-			_this->Console->printf("Register 0x%04x with value DEC %d HEX 0x%04x \n",(0x1187+i),modbus_data[i],modbus_data[i]);
-            _this->_Modbus.setTransmitBuffer(i, modbus_data[i]);
-        }
-        // Bus lock for the setpoint write (previously written WITHOUT any bus claim
-        // while other tasks were mid-transaction on the same ModbusMaster)
+        // Populate the shared transmit buffer under the same lock as the write.
         {
             BusLock setLock(sofarBusMutex, pdMS_TO_TICKS(RS485_BUS_TIMEOUT_MS));
             if (!setLock) {
@@ -691,9 +702,16 @@ data.requested_batteryload = static_cast<float>(fnParam);
                 vTaskDelay(1000 / portTICK_PERIOD_MS);
                 continue;
             }
+            for (int i = 0; i < 6; i++) _this->_Modbus.setTransmitBuffer(i, modbus_data[i]);
             result = _this->_Modbus.writeMultipleRegisters(SOFAR_PAS_DESIREDPWR, 6);
         }
         if (result == _this->_Modbus.ku8MBSuccess) {
+            auto modeOf = [](int p) -> int {
+                return p < -POWER_DEADBAND_STANDBY_W ? -1 : (p > POWER_DEADBAND_STANDBY_W ? 1 : 0);
+            };
+            if (modeOf(fnParam) != modeOf(_this->lastPowerToBattery)) _this->lastModeChangeMs = millis();
+            _this->lastPowerToBattery = fnParam;
+            hasAppliedSetpoint = true;
             _this->Console->printf("%lu [SOFAR_%s] Success on Command 0x%04x@%d\n",
                                    static_cast<unsigned long>(millis()),
                                    _this->_I.name.c_str(), fnCode, _this->_I.modbusId);
@@ -870,7 +888,7 @@ void SofarComm::RunStateCallback(void* pvParameters){
 			uint8_t result;
 			result = _this->_Modbus.readHoldingRegisters(SOFAR_REG_OPERSTATE, 1);
 
-			_this->Console->printf("%d [SOFAR_%s] Get runstate at Modbus addr %d... ",millis(),_this->_I.name,_this->_I.modbusId);
+			_this->Console->printf("%d [SOFAR_%s] Get runstate at Modbus addr %d... ",millis(),_this->_I.name.c_str(),_this->_I.modbusId);
 			if(result == _this->_Modbus.ku8MBSuccess)	{
 				_this->_I.conn_status = 1;
 				_this->_I.RunningState = _this->_Modbus.getResponseBuffer(0);

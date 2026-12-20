@@ -209,7 +209,7 @@ footer { margin-top:12px; color:var(--muted); font-size:12px; }
 
 <form id="f" class="card">
 <h2>Grid-sum control (L1+L2+L3 = target)</h2>
-<div class="row"><label>Enable closed loop<span class="hint">off: battery setpoint mode only</span></label>
+<div class="row"><label>Enable closed loop<span class="hint">off: measured-demand feedforward; import reserve still applies</span></label>
   <span class="switch"><input type="checkbox" id="en" %ENC%></span></div>
 <div class="row"><label>Kp<span class="hint">proportional gain (W per W error)</span></label>
   <input type="number" id="kp" step="0.05" min="0" max="10" value="%KP%"></div>
@@ -219,8 +219,8 @@ footer { margin-top:12px; color:var(--muted); font-size:12px; }
   <input type="number" id="al" step="0.05" min="0.05" max="1" value="%AL%"></div>
 <div class="row"><label>Integral clamp<span class="hint">anti-windup limit (W)</span></label>
   <input type="number" id="im" step="50" min="0" max="10000" value="%IM%"></div>
-<div class="row"><label>Default target<span class="hint">W, import positive; used when cloud target is absent/stale</span></label>
-  <input type="number" id="tg" step="50" min="-5000" max="5000" value="%TG%"></div>
+<div class="row"><label>Household import reserve<span class="hint">W, default 100; adjustable live and saved across restarts. Used by method 0. Only the EMS API can authorize battery export. PV surplus and brief transients may still export.</span></label>
+  <input type="number" id="tg" step="1" min="0" max="5000" value="%TG%"></div>
 <div class="actions">
   <button type="submit">Save</button>
   <button type="button" class="ghost" id="rst">Reset to defaults</button>
@@ -336,14 +336,20 @@ progress { width:100%; height:12px; margin-top:12px; }
 <h2>Browser upload</h2>
 <form id="uf">
 <input type="file" id="bin" accept=".bin" required>
-<button type="submit">Upload firmware</button>
+<button type="submit" id="ub">Upload firmware</button>
 <progress id="pr" value="0" max="100" hidden></progress>
 <div class="msg" id="um"></div>
 </form>
-<div class="note">Build the image with <code>pio run -e espwroom32</code> and
-upload <code>.pio/build/espwroom32/firmware.bin</code>. The device reboots
-itself after a successful update. Serial OTA (ArduinoOTA, port 8266, user
-"admin") works from the IDE in parallel — only one at a time.</div>
+<div class="note">Running the <strong>%VARIANT%</strong> variant. Build with
+<code>pio run -e %ENV%</code> and upload
+<code>.pio/build/%ENV%/firmware.bin</code> (application only, not bootloader or partitions).
+OTA capacity: %CAPACITY% bytes. Keep the same inverter variant; the device cannot
+check Sofar versus Deye compatibility. A successful upload schedules a reboot;
+check the firmware build below after reconnecting. ArduinoOTA also uses port 8266
+and the OTA password (no username). Use only a trusted LAN or VPN, never expose
+these unencrypted services to the Internet. Update during a safe maintenance
+window: flashing can delay control tasks and reboot interrupts control.
+Initial installation or partition changes require USB.</div>
 </div>
 
 <div class="card">

@@ -34,7 +34,7 @@ struct batteryclouddata
   float cur_tariff;      // Current quarter-hour tariff (e.g., in €/kWh)
   float requested_batteryload; // Calculated battery load (in Watts)
   float target_grid_power_w; // Desired grid power (W): positive import, negative export
-  int control_mode;      // 0 = batteryload setpoint, 1 = grid target control
+  int control_mode;      // OperatingMethod: 0 = self-consumption, 1 = explicit API grid target
   int quarter_hour_period; // Current quarter-hour period (0-3: 0=:00-:15, 1=:15-:30, 2=:30-:45, 3=:45-:60)
   float min_soc;         // Minimum SOC from battery settings (default: 30.0)
   float max_soc;         // Maximum SOC from battery settings (default: 95.0)
@@ -90,6 +90,24 @@ struct ControlState {
   float requested_batteryload; // last setpoint written to the inverter (W)
   int last_setpoint;         // last applied power setpoint (W, API convention)
   unsigned long timestamp;
+
+  // Live diagnostics for HTTP /api/debug (and agents). Units: W unless noted.
+  int method;                // OperatingMethod (0 self-consumption, 1 grid target)
+  uint8_t grid_source;       // GridMeasureSource: 0 none, 1 meter, 2 inverter
+  float grid_w;              // preferred grid reading (Pt or inverter)
+  float control_w;           // closed-loop measurement (phase sum or inverter)
+  float target_grid_w;       // active grid target
+  float pi_integral_w;       // PI integrator state (Sofar closed loop)
+  float smoothed_grid_w;     // EMA of control_w (NAN if unused)
+  int raw_setpoint;          // before anti-flap / dwell clamping
+  bool telemetry_fresh;
+  bool export_allowed;
+  bool grid_ctl_enabled;
+  bool cloud_target_fresh;
+  int cloud_control_mode;
+  float cloud_target_w;
+  unsigned long cloud_received_at;
+  char reason[48];           // standby / override reason (NUL-terminated)
 };
 
 #endif
