@@ -2,6 +2,7 @@
 #include "tasks/seplos-bms.h"
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include "tasks/https-lock.h"
 
 // External declarations
 extern APIconfig ems_apiconfig;
@@ -38,6 +39,7 @@ bool fetchInventory() {
     }
     
     // Use /api/inventory endpoint which uses authenticated controller
+    HttpsLock https;
     HTTPClient http;
     String url = ems_apiconfig.baseurl + "inventory";
     
@@ -159,6 +161,7 @@ void sendBMSDataToAPI(SeplosBMSData &data, int batteryId) {
         return;
     }
     
+    HttpsLock https;
     HTTPClient http;
     String url = ems_apiconfig.baseurl + "batteries/" + String(batteryId) + "/soc";
     

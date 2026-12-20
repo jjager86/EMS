@@ -316,8 +316,9 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		                        data.target_grid_power_w, data.control_mode);
 		
         // Use API SOC limits; safe defaults apply before the first response.
-        float minSOC = (data.min_soc > 0.0f) ? data.min_soc : 30.0f;
-        float maxSOC = (data.max_soc > 0.0f) ? data.max_soc : 95.0f;
+        const auto limits = resolveSocLimits(data.min_soc, data.max_soc);
+        const float minSOC = limits.lower;
+        const float maxSOC = limits.upper;
         
         // Method 0 always follows household demand. Only a fresh explicit API
         // grid target can select method 1 and authorize a negative grid target.
@@ -480,7 +481,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 
             const int appliedPower = _this->lastPowerToBattery;
             const int appliedMode = classifyMode(appliedPower);
-            int stabilizedPower = powerToBattery;
+            int stabilizedPower = applyStandbyDeadband(powerToBattery, POWER_DEADBAND_STANDBY_W);
             const bool socCritical = (currentSoC < minSOC);
 
             // Hysteresis: higher threshold to leave standby (except SOC-critical charge)
@@ -716,6 +717,8 @@ data.requested_batteryload = static_cast<float>(fnParam);
                                    static_cast<unsigned long>(millis()),
                                    _this->_I.name.c_str(), fnCode, _this->_I.modbusId);
         } else {
+            // The inverter may have applied the command before its reply was lost.
+            hasAppliedSetpoint = false;
             _this->Console->printf("%lu [SOFAR_%s] Error on Command 0x%04x@%d with error 0x%04x\n",
                                    static_cast<unsigned long>(millis()),
                                    _this->_I.name.c_str(), fnCode, _this->_I.modbusId, result);

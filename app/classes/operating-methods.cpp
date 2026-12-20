@@ -2,6 +2,12 @@
 #include <algorithm>
 #include <cmath>
 
+SocLimits resolveSocLimits(float lower, float upper) {
+    // An empty mailbox contains 0/0. A zero lower limit alone is valid.
+    if (lower >= 0 && lower < upper && upper <= 100) return {lower, upper};
+    return {30.0f, 95.0f};
+}
+
 OperatingDecision selectOperatingMethod(int requestedMethod, float cloudTargetW,
                                        uint32_t receivedAt, uint32_t now,
                                        uint32_t staleAfterMs, float localTargetW) {

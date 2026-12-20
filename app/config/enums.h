@@ -30,7 +30,7 @@ struct batteryclouddata
   int d_soc;             // Desired state of charge (in percentage)
   int c_soc;             // Current state of charge (in percentage)
   int i_soc;             // Initial state of charge (in percentage)
-  float c_energyusagemutation;  // Extrapolated energy usage this quarter-hour in kWh (extrapolated from the current quarter-hour)
+  float c_energyusagemutation;  // Extrapolated energy usage this quarter-hour in kW (power, not integrated kWh)
   float cur_tariff;      // Current quarter-hour tariff (e.g., in €/kWh)
   float requested_batteryload; // Calculated battery load (in Watts)
   float target_grid_power_w; // Desired grid power (W): positive import, negative export

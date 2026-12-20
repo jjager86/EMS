@@ -1,0 +1,39 @@
+diff --git a/app/Controllers/DeviceController.php b/app/Controllers/DeviceController.php
+index 328819b..a92b2e6 100644
+--- a/app/Controllers/DeviceController.php
++++ b/app/Controllers/DeviceController.php
+@@ -1215,10 +1215,15 @@ class DeviceController extends BaseController
+                 ]);
+             }
+             
+-            // Return success
+-            return $this->jsonResponse([
+-                'success' => true
+-            ]);
++            $pending = false;
++            if ($controller && !$isTestKey && is_array($data['monitor'] ?? null)) {
++                try {
++                    $pending = (new \App\Support\ControllerMonitor((int)$controller->id))->record($data['monitor']);
++                } catch (\Throwable $e) {
++                    error_log('EMS monitoring unavailable for controller '.(int)$controller->id);
++                }
++            }
++            return $this->jsonResponse(['success' => true, 'firmware_pending' => $pending]);
+             
+         } catch (\Throwable $e) { // Catch all errors including fatal errors
+             $this->log('Error in update', [
+diff --git a/app/Routes/api.php b/app/Routes/api.php
+index dd461b1..dc0edde 100644
+--- a/app/Routes/api.php
++++ b/app/Routes/api.php
+@@ -39,6 +39,10 @@ $app->get('/api/auth/me', 'App\\Controllers\\AuthController@me');
+ 
+ // Device API routes
+ $app->post('/api/update', 'App\\Controllers\\DeviceController@update');
++$app->get('/api/firmware', 'App\\Controllers\\FirmwareController@download');
++$app->get('/api/admin/controllers/{id}/management', 'App\\Controllers\\FirmwareController@manage');
++$app->post('/api/admin/controllers/{id}/management', 'App\\Controllers\\FirmwareController@manage');
++$app->delete('/api/admin/controllers/{id}/management', 'App\\Controllers\\FirmwareController@manage');
+ $app->get('/api/adopt', 'App\\Controllers\\DeviceController@adopt');
+ $app->get('/api/auth', 'App\\Controllers\\DeviceController@authenticate');
+ $app->get('/api/inventory', 'App\\Controllers\\DeviceController@inventory');

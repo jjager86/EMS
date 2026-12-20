@@ -25,6 +25,12 @@ pio run
 ```
 
 Default environment: **espwroom32** (uPesy ESP32 Wroom DevKit, espressif32@5.4.0 pinned).
+The PlatformIO pre-build script `tools/udp_buffer.py` compiles a local copy of
+the pinned WiFiUDP implementation with a 1460-byte stack buffer for receive
+polling. This avoids repeated heap allocation while TLS is active. Review
+the script and the NTP/web task stack sizes before upgrading the ESP32 core.
+See [cloud management](cloud/README.md) for staging and testing OTA releases.
+
 Deye inverter driver compile check:
 
 ```bash

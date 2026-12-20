@@ -7,6 +7,19 @@
 #include <limits>
 
 int main() {
+    const auto zeroMin = resolveSocLimits(0, 20);
+    assert(zeroMin.lower == 0 && zeroMin.upper == 20);
+    assert(resolveSocLimits(0, 100).upper == 100);
+    assert(resolveSocLimits(0, 0).lower == 30);
+    assert(resolveSocLimits(40, 20).upper == 95);
+    assert(resolveSocLimits(NAN, 20).upper == 95);
+    assert(resolveSocLimits(10, INFINITY).lower == 30);
+    assert(applyStandbyDeadband(-50, 100) == 0);
+    assert(applyStandbyDeadband(-100, 100) == 0);
+    assert(applyStandbyDeadband(100, 100) == 0);
+    assert(applyStandbyDeadband(-101, 100) == -101);
+    assert(applyStandbyDeadband(101, 100) == 101);
+
     const uint32_t ttl = 1800000;
     auto fallback = selectOperatingMethod(0, -2000, 100, 200, ttl, 0);
     assert(fallback.method == OperatingMethod::SelfConsumption);

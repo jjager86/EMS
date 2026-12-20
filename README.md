@@ -21,7 +21,7 @@ Each RS485 device needs its own transceiver; the three buses are independent
 
 ```bash
 pio run                          # build default (Sofar) env
-pio run -e espwroom32 -t upload  # flash via COM4
+pio run -e espwroom32 -t upload  # flash via COM3
 pio device monitor -b 115200     # serial monitor
 ```
 

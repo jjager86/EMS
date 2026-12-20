@@ -258,8 +258,9 @@ void DeyeComm::setBatteryManagement(void *pvParameters) {
             data.c_energyusagemutation = calculated_usage;
         }
 
-        float minSOC = (data.min_soc > 0.0f) ? data.min_soc : 30.0f;
-        float maxSOC = (data.max_soc > 0.0f) ? data.max_soc : 95.0f;
+        const auto limits = resolveSocLimits(data.min_soc, data.max_soc);
+        const float minSOC = limits.lower;
+        const float maxSOC = limits.upper;
         const OperatingDecision decision = selectOperatingMethod(data.control_mode,
             data.target_grid_power_w, data.timestamp, millis(), CLOUD_TARGET_STALE_MS,
             settingsStore.get().gridDefaultTargetW);

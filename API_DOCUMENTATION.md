@@ -11,17 +11,27 @@ There is a separate, device-hosted HTTP API at **`http://<device-ip>/api/setting
 - Grid power: W, **positive = import**, negative = export. `grid_power` is inverter telemetry already normalized to that convention (Sofar raw 0x0488 is export-positive and is negated at ingest); `grid_total_w` and `grid_l1_w`/`grid_l2_w`/`grid_l3_w` are the external DTSU666 meter readings. Do not assume inverter grid power is the three-phase sum.
 - Battery power: W, **positive = discharge**, negative = charge. Sofar raw 0x0606 is charge-positive and is negated at ingest to match this convention; the Sofar passive command register 0x1189 remains charge-positive and is inverted again on write.
 - PV power: W, normally nonnegative generation.
-- SOC/SOH: percent, normally 0–100. See the important integer-serialization defect below before consuming `battery_soc` or `battery_soh`.
-- `EnergyUsage` is **power in kW**, not integrated kWh, despite its name and an outdated struct comment.
+- SOC/SOH: percent, normally 0–100. Outgoing `battery_soc` / `battery_soh` / `operational_state` are **decimal JSON integers** (aligned with uppercase `SOC`, `cycles`, `battery_cycles`, and `health`).
+- `EnergyUsage` is **power in kW**, not integrated kWh, despite its name.
 - Energy totals: the API builder treats internal counters as Wh and divides by 1000 to transmit kWh. Register scaling/physical units need hardware verification; this document describes the conversion performed, not a calibration guarantee.
 - Uptime fields are device `millis()/1000`, not Unix timestamps. They reset at reboot and wrap with the underlying 32-bit millisecond clock (about 49.7 days).
 - “Always sent” describes construction of a request, not validity/freshness of the sensor value. Missing measurements can be zero or last-known values. Most outgoing measurements are not range-checked or freshness-gated.
 
-### Critical compatibility caveats
+### Schema / version note (2026-12-12)
 
-1. **Integer fields accidentally serialized in base 2:** `battery_soc` in both POST bodies, and `operational_state`/`battery_soh` in `/api/update`, use `serialized(String(uint16_value, 2))`. The integer `String` overload treats `2` as a radix, not decimal precision. Thus SOC 75 is transmitted as the JSON number `1001011`, SOH 100 as `1100100`, and state 2 as `10`. The separate uppercase `SOC`, `cycles`, `battery_cycles`, and `health` fields are normal decimal numbers. Examples below intentionally reflect this current behavior. Fixing it requires a separately coordinated firmware/backend change; do not silently treat these oversized numbers as valid percentages or redefine the desired percent contract around this defect.
-2. **`QuarterHourPeriod` is not currently wired to the control clock:** it is read from `batteryCloudData.quarter_hour_period`, while the controller writes the calculated period only to `ControlState`. The cloud object starts zero-initialized and no current writer advances its period, so current requests normally send `0`, even outside the first quarter. Intended meaning is 0=:00–:14, 1=:15–:29, 2=:30–:44, 3=:45–:59. Do not rely on it for scheduling until corrected.
-3. **Deye is telemetry/decision-only:** it parses the same API contract and computes a setpoint, but its Modbus load-control write is explicitly unimplemented. Successful HTTP requests do not establish Deye actuation.
+Firmware on this date corrects two wire defects. **Backend consumers that assumed the broken encoding must migrate together with this firmware:**
+
+| Field | Pre-fix (broken) | Post-fix (contract) |
+|-------|---------------------|------------------------|
+| `battery_soc`, `battery_soh`, `operational_state` | Accidental base-2 digit strings embedded as JSON numbers (`String(uint16, 2)` radix), e.g. SOC 75 → `1001011` | Decimal JSON integers, e.g. SOC 75 → `75` |
+| `QuarterHourPeriod` | Almost always `0` (read from unused `batteryCloudData` mailbox field) | `0`–`3` from `ControlState` (0=:00–:14, 1=:15–:29, 2=:30–:44, 3=:45–:59) |
+
+No API-version header or field exists; coordinate deployment by build date / `firmware_build` / staged rollout. Command semantics (`gridload`, `control_mode`, `target_grid_power_w`, method 0/1) are unchanged.
+
+### Remaining caveats
+
+1. **Deye is telemetry/decision-only:** it parses the same API contract and computes a setpoint, but its Modbus load-control write is explicitly unimplemented. Successful HTTP requests do not establish Deye actuation.
+2. **Backend migration:** if production still decodes base-2 SOC/SOH/state or ignores `QuarterHourPeriod` because it was always zero, update those parsers when this firmware is rolled out.
 
 ## 2. Endpoints and credentials
 
@@ -80,6 +90,12 @@ No API key or device ID is included in this body. The backend must associate the
 
 ### POST `/api/update`
 
+Firmware v1.3.0 adds a nested `monitor` snapshot. An optional boolean
+`firmware_pending` in a successful response triggers a separate authenticated
+HTTPS fetch from `GET /api/firmware`. The admin endpoint is
+`/api/admin/controllers/{id}/management` (GET status, POST schedule, DELETE cancel).
+See [cloud management setup and API examples](cloud/README.md).
+
 Explicit application headers:
 
 ```http
@@ -124,14 +140,14 @@ Always sent in addition to the shared fields:
 - `grid_power`: number, inverter grid W, two decimal places.
 - `battery_power`: number, battery W, two decimal places.
 - `solarpv1_pwr`, `solarpv2_pwr`: numbers, PV W, two decimal places.
-- `battery_soc`: intended integer percent, currently base-2 digits embedded as a JSON number; see caveat above.
-- `QuarterHourPeriod`: integer, intended 0–3; currently normally 0 due to the mailbox/ControlState mismatch.
+- `battery_soc`: integer percent, decimal (same scale as uppercase `SOC`).
+- `QuarterHourPeriod`: integer 0–3 from `ControlState.quarter_hour_period` (control task sole writer).
 
 There is no current body variant that omits `EnergyUsage`. These fields remain present even if inverter telemetry is stale. No sample timestamps accompany the measurements, and the inverter values are read individually, not as an atomic sensor snapshot.
 
 ### Concrete current-wire request example
 
-Synthetic inverter SOC is 75%; the malformed `battery_soc` represents the current serializer behavior, not a proposed backend schema. A fresh meter is available:
+Synthetic inverter SOC is 75%, quarter period 2 (:30–:44). A fresh meter is available:
 
 ```json
 {
@@ -141,8 +157,8 @@ Synthetic inverter SOC is 75%; the malformed `battery_soc` represents the curren
   "battery_power": 400.00,
   "solarpv1_pwr": 800.00,
   "solarpv2_pwr": 200.00,
-  "battery_soc": 1001011,
-  "QuarterHourPeriod": 0,
+  "battery_soc": 75,
+  "QuarterHourPeriod": 2,
   "grid_l1_w": 600.0,
   "grid_l2_w": 150.0,
   "grid_l3_w": -50.0,
@@ -249,14 +265,14 @@ Explicit +1000 W import target, no intentional battery export permission. This i
 Always sent, in addition to the shared telemetry from section 3:
 
 - `SOC`: integer current SOC received from the control task's single-slot update queue. Queue consumption accepts only 0–100. Unlike quarter-hour `SOC`, a queued zero is not replaced with 30.
-- `operational_state`: intended integer inverter state code (driver-specific); currently base-2 digits serialized as a JSON number. No normalized cloud enum is provided.
+- `operational_state`: integer inverter state code (driver-specific), decimal. No normalized cloud enum is provided.
 - `grid_voltage`: number V, two decimal places.
 - `grid_current`: signed number A, two decimal places; raw driver convention, not independently sign-normalized by the API builder.
 - `grid_freq`: number Hz, two decimal places.
 - `grid_power`, `battery_power`: signed numbers W, two decimal places; signs as in section 1.
 - `battery_voltage`: number V, two decimal places.
 - `battery_current`: signed number A, two decimal places; raw driver convention. Use battery power/status for the firmware's charging direction classification.
-- `battery_soc`, `battery_soh`: intended integer percentages; currently affected by base-2 serialization.
+- `battery_soc`, `battery_soh`: integer percentages, decimal.
 - `battery_temp`: number degrees Celsius, two decimal places.
 - `battery_cycles`: integer cycle count, normal decimal.
 - `solarpv1_pwr`, `solarpv2_pwr`: numbers W, two decimal places.
@@ -289,7 +305,7 @@ Same synthetic telemetry as the quarter-hour example, state 2, SOC 75%, SOH 100%
 ```json
 {
   "SOC": 75,
-  "operational_state": 10,
+  "operational_state": 2,
   "grid_voltage": 230.00,
   "grid_current": 2.61,
   "grid_freq": 50.00,
@@ -297,8 +313,8 @@ Same synthetic telemetry as the quarter-hour example, state 2, SOC 75%, SOH 100%
   "battery_power": 400.00,
   "battery_voltage": 52.00,
   "battery_current": 7.69,
-  "battery_soc": 1001011,
-  "battery_soh": 1100100,
+  "battery_soc": 75,
+  "battery_soh": 100,
   "battery_temp": 25.00,
   "battery_cycles": 120,
   "solarpv1_pwr": 800.00,
@@ -414,9 +430,9 @@ Local device diagnostics (not cloud): authenticated **GET `/api/debug`** returns
 - Implement the exact four cloud routes and header names above; return HTTP 200 for successful operations. Keep adoption idempotent for the same authorized device, because the client retries without an idempotency key.
 - Validate credentials, associate controller/battery/inverter records server-side, and return 401 for expired/revoked tokens. Account for the repeated-401 loop caveat; rate limiting alone is not a firmware fix.
 - Send finite JSON numeric `gridload` on every successful optimization response, including method 0. Send exact `control_mode: "grid_target"` plus a finite numeric target only when an explicit target is intended. Keep SOC bounds valid and explicit where safety policy depends on them.
-- Treat uppercase `SOC` as the currently usable decimal SOC field and flag the base-2 serialization defect for coordinated remediation; do not trust malformed percent/state fields. Use server receipt time for history until an actual wall-clock telemetry field exists. Do not infer current quarter from the broken outgoing period field.
-- Validate raw telemetry independently. Outgoing `serialized(String(...))` values have no general finite guard; nonfinite float data can produce invalid JSON. Authentication/adoption response types also need strict backend validation even where the client is permissive.
-- Use a schema/version migration if correcting the serializer, counter units, quarter period or timestamp meanings. No version negotiation or per-field freshness exists today. Adding these is a recommendation, not support implied by this contract.
+- Accept decimal `battery_soc` / `battery_soh` / `operational_state` and a live `QuarterHourPeriod` 0–3 (see schema note above). During mixed fleet rollout, detect pre-fix devices via oversized “binary-looking” SOC values or permanently-zero period if needed. Use server receipt time for history until an actual wall-clock telemetry field exists.
+- Validate raw telemetry independently. Outgoing float `serialized(String(...))` values have no general finite guard; nonfinite float data can produce invalid JSON. Authentication/adoption response types also need strict backend validation even where the client is permissive.
+- No version negotiation or per-field freshness exists today. Adding these is a recommendation, not support implied by this contract.
 - Redact adoption PINs, keys, tokens and sensitive site telemetry from logs. Current adoption logging includes the PIN and verbose short response logging can include credential-bearing responses; do not enable or share such logs indiscriminately. The HTTP client setup specifies an HTTPS URL but no explicit CA/pinning configuration here; certificate validation must be assessed separately rather than inferred from this contract.
 
 ### Suggested contract checks
@@ -425,7 +441,7 @@ Local device diagnostics (not cloud): authenticated **GET `/api/debug`** returns
 - Accept valid numeric targets only with exact `"grid_target"`; verify zero/positive targets do not grant battery export and negative fresh targets do.
 - Verify invalid selection falls back to method 0 even with a legacy nonzero `batteryload`; verify a cached diagnostic body never renews permission.
 - Verify cloud expiry at 30 minutes, immediate revocation on detected quarter-hour failure/401, and preserved SOC bounds with default repair of malformed limits.
-- Verify meter keys are all omitted when stale; treat current binary-encoded fields and constant quarter period as known defects, not correct domain values.
+- Verify meter keys are all omitted when stale; verify decimal SOC/SOH/state and a non-stuck `QuarterHourPeriod` after the 2026-12-12 firmware fix.
 - Verify local `tg` accepts integer 0–5000, rejects negatives, requires the grid-settings body, and is neither overwritten by a cloud response nor added to a method-1 target.
 
 These are proposed integration checks. No real backend calls or device actuation were performed to write this document.
@@ -433,6 +449,8 @@ These are proposed integration checks. No real backend calls or device actuation
 ## 10. Corrections to the previous documentation
 
 The prior document was not a reliable wire contract. This revision replaces its root `/adopt`, `/auth` and `/update` paths with `/api/...`, removes a literal adoption PIN, corrects the update token header, replaces the unsupported `setpoint`/server-`timestamp` response, and documents the full telemetry payload rather than SOC alone. It also removes the obsolete “EnergyUsage omitted without iSOC” variant, kWh interpretation, 7.5-second polling statement, and assumed database/token-expiry behavior. An internal C++ struct is not the HTTP payload schema. Database designs, server token policy and future safety/transport improvements are not implemented firmware fields.
+
+**2026-12-12 firmware follow-up:** decimal serialization for `battery_soc` / `battery_soh` / `operational_state`, and `QuarterHourPeriod` sourced from `ControlState`. Examples and caveats above reflect post-fix behavior; see the schema/version note in section 1.
 
 ## 11. Source references
 

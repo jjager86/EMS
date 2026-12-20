@@ -3,6 +3,17 @@
 
 #include <stdint.h>
 
+struct SocLimits {
+    float lower;
+    float upper;
+};
+
+SocLimits resolveSocLimits(float lower, float upper);
+
+inline int applyStandbyDeadband(int watts, int threshold) {
+    return watts >= -threshold && watts <= threshold ? 0 : watts;
+}
+
 // API control_mode selects a policy, not an inverter hardware mode.
 // Add future methods explicitly; unknown values must remain self-consumption.
 enum class OperatingMethod : int {

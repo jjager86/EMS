@@ -2,6 +2,7 @@
 #include "tasks/sofarcomm.h"
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include "tasks/https-lock.h"
 
 #include "tasks/fetch-time-from-ntp.h"
 
@@ -37,6 +38,7 @@ bool fetchInverterConfig() {
         return false;
     }
 
+    HttpsLock https;
     HTTPClient http;
     String url = ems_apiconfig.baseurl + "inventory";
 

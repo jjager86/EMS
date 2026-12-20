@@ -2,6 +2,8 @@
 #include "config/config-secrets.h"
 
 #include <string.h>
+#include <errno.h>
+#include <lwip/sockets.h>
 
 DiagConsole Console0;
 
@@ -78,14 +80,10 @@ void DiagConsole::telnetWriteBytes(const uint8_t *data, size_t len) {
     }
     size_t off = 0;
     while (off < len) {
-        int avail = _client.availableForWrite();
-        if (avail <= 0) {
-            // Backpressure: drop remainder. Never block log producers / telnet task.
-            return;
-        }
-        size_t chunk = (size_t)avail < (len - off) ? (size_t)avail : (len - off);
-        size_t wrote = _client.write(data + off, chunk);
-        if (wrote == 0) {
+        // WiFiClient inherits Print's always-zero availableForWrite().
+        const int wrote = send(_client.fd(), data + off, len - off, MSG_DONTWAIT);
+        if (wrote < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+        if (wrote <= 0) {
             closeClient();
             return;
         }
@@ -115,9 +113,7 @@ void DiagConsole::handleNewClient() {
     if (_client && _client.connected()) {
         // Best-effort busy notice; ignore failure.
         const char busy[] = "Busy - one Telnet session only. Try again later.\r\n";
-        if (incoming.availableForWrite() > 0) {
-            incoming.write(reinterpret_cast<const uint8_t *>(busy), sizeof(busy) - 1);
-        }
+        send(incoming.fd(), busy, sizeof(busy) - 1, MSG_DONTWAIT);
         incoming.stop();
         return;
     }

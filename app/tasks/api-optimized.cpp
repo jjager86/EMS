@@ -1,5 +1,7 @@
 #include "common.h"
 #include "tasks/api-optimized.h"
+#include "tasks/cloud-ota.h"
+#include "tasks/https-lock.h"
 #include <string.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
@@ -258,15 +260,30 @@ unsigned long calculateBackoffDelay(int retryCount, bool forServerError = false)
 }
 
 /**
+ * Read ControlState.quarter_hour_period under mutex (0 if unavailable).
+ * Control task is the sole writer; batteryCloudData.quarter_hour_period is not updated.
+ */
+static int readControlQuarterHourPeriod() {
+    int qhp = 0;
+    if (controlStateMutex != NULL &&
+        xSemaphoreTake(controlStateMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        qhp = controlState.quarter_hour_period;
+        xSemaphoreGive(controlStateMutex);
+    }
+    return qhp;
+}
+
+/**
  * Check if cached response is still valid
  */
 bool isCachedResponseValid(CachedResponse* cache) {
     if (!cache->valid) {
         return false;
     }
-    if (cache->quarterHourPeriod != batteryCloudData.quarter_hour_period) {
+    const int currentQhp = readControlQuarterHourPeriod();
+    if (cache->quarterHourPeriod != currentQhp) {
         Console0.printf("%d [API] Quarter-hour changed (cached Q%d, current Q%d), refreshing API response\n",
-                        millis(), cache->quarterHourPeriod, batteryCloudData.quarter_hour_period);
+                        millis(), cache->quarterHourPeriod, currentQhp);
         return false;
     }
     
@@ -281,8 +298,7 @@ void configureHTTPClient(HTTPClient* http, const String& url) {
     http->begin(url);
     http->setTimeout(API_CONNECTION_TIMEOUT_MS);
     http->setConnectTimeout(API_CONNECTION_TIMEOUT_MS);
-    // Enable keep-alive for connection reuse
-    http->setReuse(true);
+    http->setReuse(false);
 }
 
 /**
@@ -306,7 +322,6 @@ bool auth() {
     updateAPIStatus(true, false, "AUTH", "");
     ems_apiconfig.pending = 1;
     
-    HTTPClient http;
     bool success = false;
     int retryCount = 0;
     
@@ -322,6 +337,8 @@ bool auth() {
         logAPIRequest("AUTH", authUrl, headers);
         
         unsigned long requestStart = millis();
+        HttpsLock https;
+        HTTPClient http;
         configureHTTPClient(&http, authUrl);
         http.addHeader("X-APIKEY", ems_apiconfig.apiKey);
         
@@ -400,7 +417,6 @@ bool adopt() {
     updateAPIStatus(true, false, "ADOPT", "");
     ems_apiconfig.pending = 1;
     
-    HTTPClient http;
     bool success = false;
     int retryCount = 0;
     
@@ -416,6 +432,8 @@ bool adopt() {
         logAPIRequest("ADOPT", adoptUrl, headers);
         
         unsigned long requestStart = millis();
+        HttpsLock https;
+        HTTPClient http;
         configureHTTPClient(&http, adoptUrl);
         http.addHeader("Content-Type", "application/json");
         http.addHeader("X-APIAUTHPIN", ems_apiconfig.pincode);
@@ -502,7 +520,6 @@ String getnextQuarterHour() {
         return "";
     }
     
-    HTTPClient http;
     String response = "";
     bool success = false;
     int retryCount = 0;
@@ -529,6 +546,8 @@ String getnextQuarterHour() {
         logAPIRequest("GETNEXTQUARTER", qhUrl, headers);
         
         unsigned long requestStart = millis();
+        HttpsLock https;
+        HTTPClient http;
         configureHTTPClient(&http, qhUrl);
         http.addHeader("Content-Type", "application/json");
         http.addHeader("X-AUTHTOKEN", ems_apiconfig.authToken);
@@ -537,6 +556,7 @@ String getnextQuarterHour() {
         String jsonBody = "";
         int socToSend = 0;
         float energyUsage = 0.0f;
+        int quarterHourPeriod = 0;
         {
             // Derived values come from ControlState (control task is sole writer)
             ControlState cs;
@@ -545,6 +565,7 @@ String getnextQuarterHour() {
                 xSemaphoreGive(controlStateMutex);
                 socToSend = cs.i_soc;
                 energyUsage = cs.c_energyusagemutation;
+                quarterHourPeriod = cs.quarter_hour_period;
             }
         }
         
@@ -555,8 +576,7 @@ String getnextQuarterHour() {
             #endif
         }
         
-        // Calculate EnergyUsage if not available from batteryCloudData
-        // EnergyUsage = grid_power (in kW, positive = importing, negative = exporting)
+        // EnergyUsage = signed power in kW (positive = importing, negative = exporting)
         if (energyUsage == 0.0) {
             if (meterdata_obj.lastvalue > 0 && (millis() - meterdata_obj.lastvalue) < METER_STALE_MS) {
                 // Prefer the 3-phase meter total when fresh
@@ -574,6 +594,7 @@ String getnextQuarterHour() {
         
         // Always include SOC, EnergyUsage, live inverter telemetry, QuarterHourPeriod, and controller device info.
         // The backend uses these live values for the current-quarter storage decision (PV surplus vs export).
+        // Integer percents/state are decimal JSON numbers (schema note 2026-12-12: was accidental base-2).
         {
             JsonDocument doc;
             doc["SOC"] = socToSend;
@@ -582,8 +603,8 @@ String getnextQuarterHour() {
             doc["battery_power"] = serialized(String(inverterData.battery_power, 2));
             doc["solarpv1_pwr"] = serialized(String(inverterData.solarpv1_pwr, 2));
             doc["solarpv2_pwr"] = serialized(String(inverterData.solarpv2_pwr, 2));
-            doc["battery_soc"] = serialized(String(inverterData.battery_soc, 2));
-            doc["QuarterHourPeriod"] = batteryCloudData.quarter_hour_period;
+            doc["battery_soc"] = inverterData.battery_soc;
+            doc["QuarterHourPeriod"] = quarterHourPeriod;
             // Per-phase grid telemetry (DTSU666) when fresh - lets the backend
             // see the true 3-phase grid state. Omitted otherwise.
             if (meterdata_obj.lastvalue > 0 && (millis() - meterdata_obj.lastvalue) < METER_STALE_MS) {
@@ -632,14 +653,11 @@ String getnextQuarterHour() {
                 batteryCloudData.cur_tariff = doc["tariff"].as<float>();
                 batteryCloudData.battery_capacity = doc["batterycap"].as<float>();
                 // Keep SOC bounds valid even when optional fields are malformed.
-                batteryCloudData.min_soc = doc["min_soc"].is<float>() ? doc["min_soc"].as<float>() : 30.0f;
-                batteryCloudData.max_soc = doc["max_soc"].is<float>() ? doc["max_soc"].as<float>() : 95.0f;
-                if (!std::isfinite(batteryCloudData.min_soc) || !std::isfinite(batteryCloudData.max_soc) ||
-                    batteryCloudData.min_soc < 0 || batteryCloudData.max_soc > 100 ||
-                    batteryCloudData.min_soc >= batteryCloudData.max_soc) {
-                    batteryCloudData.min_soc = 30.0f;
-                    batteryCloudData.max_soc = 95.0f;
-                }
+                const auto limits = resolveSocLimits(
+                    doc["min_soc"].is<float>() ? doc["min_soc"].as<float>() : 30.0f,
+                    doc["max_soc"].is<float>() ? doc["max_soc"].as<float>() : 95.0f);
+                batteryCloudData.min_soc = limits.lower;
+                batteryCloudData.max_soc = limits.upper;
                 // Reuse the established control_mode contract. A batteryload or
                 // legacy gridload alone is NOT explicit permission to export.
                 batteryCloudData.control_mode = static_cast<int>(OperatingMethod::SelfConsumption);
@@ -656,7 +674,7 @@ String getnextQuarterHour() {
                 cachedQuarterHourResponse.timestamp = millis();
                 cachedQuarterHourResponse.data = response;
                 cachedQuarterHourResponse.valid = true;
-                cachedQuarterHourResponse.quarterHourPeriod = batteryCloudData.quarter_hour_period;
+                cachedQuarterHourResponse.quarterHourPeriod = quarterHourPeriod;
                 
                 updateAPIStatus(false, true, "GETNEXTQUARTER", "");
                 
@@ -766,7 +784,6 @@ void update(int SOC) {
     updateAPIStatus(true, false, "UPDATE", "");
     ems_apiconfig.pending = 1;
     
-    HTTPClient http;
     bool success = false;
     int retryCount = 0;
     bool needsReauth = false;
@@ -809,9 +826,12 @@ void update(int SOC) {
         // String-concatenation body exactly).
         // Battery_id and inverter_id are automatically resolved from controller_id by the backend
         {
+            // Integer percents/state are decimal JSON numbers (schema note 2026-12-12:
+            // previously String(uint16, 2) accidentally serialized base-2 digits).
             JsonDocument doc;
             doc["SOC"] = SOC;
-            doc["operational_state"] = serialized(String(inverterData.operational_state, 2));
+            addCloudMonitor(doc);
+            doc["operational_state"] = inverterData.operational_state;
             doc["grid_voltage"] = serialized(String(inverterData.grid_voltage, 2));
             doc["grid_current"] = serialized(String(inverterData.grid_current, 2));
             doc["grid_freq"] = serialized(String(inverterData.grid_freq, 2));
@@ -819,8 +839,8 @@ void update(int SOC) {
             doc["battery_power"] = serialized(String(inverterData.battery_power, 2));
             doc["battery_voltage"] = serialized(String(inverterData.battery_voltage, 2));
             doc["battery_current"] = serialized(String(inverterData.battery_current, 2));
-            doc["battery_soc"] = serialized(String(inverterData.battery_soc, 2));
-            doc["battery_soh"] = serialized(String(inverterData.battery_soh, 2));
+            doc["battery_soc"] = inverterData.battery_soc;
+            doc["battery_soh"] = inverterData.battery_soh;
             doc["battery_temp"] = serialized(String(inverterData.battery_temp, 2));
             doc["battery_cycles"] = inverterData.battery_cycles;
             doc["solarpv1_pwr"] = serialized(String(inverterData.solarpv1_pwr, 2));
@@ -877,6 +897,8 @@ void update(int SOC) {
         logAPIRequest("UPDATE", updateUrl, headers, (g_api_debug_level >= 2) ? jsonBody : "");
         
         unsigned long requestStart = millis();
+        HttpsLock https;
+        HTTPClient http;
         configureHTTPClient(&http, updateUrl);
         http.addHeader("Content-Type", "application/json");
         http.addHeader("ap-key", ems_apiconfig.apiKey);
@@ -892,6 +914,12 @@ void update(int SOC) {
         
         if (httpCode == 200) {
             updateAPIStatus(false, true, "UPDATE", "");
+            JsonDocument reply;
+            if (!deserializeJson(reply, response) && reply["firmware_pending"].is<bool>() &&
+                reply["firmware_pending"].as<bool>()) {
+                http.end();
+                requestCloudUpdate(ems_apiconfig.apiKey, ems_apiconfig.authToken);
+            }
             lastUpdateSent = now;
             lastUpdateSOC = SOC;
             success = true;

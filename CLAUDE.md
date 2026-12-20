@@ -5,7 +5,7 @@
 - Build: `pio run -e espwroom32`
 - Deye variant (compile check): `pio run -e espwroom32-deye`
 - Both envs must build green before any commit.
-- Flash: `pio run -e espwroom32 -t upload` (COM4), monitor: `pio device monitor -b 115200`
+- Flash: `pio run -e espwroom32 -t upload` (COM3), monitor: `pio device monitor -b 115200`
 
 ## Stack
 

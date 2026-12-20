@@ -1,5 +1,6 @@
 #include "common.h"
 #include "tasks/websrv.h"
+#include "tasks/cloud-ota.h"
 #include "tasks/web-pages.h"
 #include "classes/settings-store.h"
 
@@ -146,6 +147,7 @@ static void handleApiDebug() {
 
     JsonDocument doc;
     fillBuildInfo(doc["build"].to<JsonObject>());
+    addCloudMonitor(doc);
     doc["up"] = (long)(now / 1000);
     doc["heap"] = ESP.getFreeHeap();
     doc["wifi"]["ssid"] = (WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : "";
@@ -485,6 +487,7 @@ static void webServerTask(void *param) {
     g_api_debug_level = settingsStore.get().debugLevel;
 
     // ArduinoOTA and HTTP share Update, exclusively on this task.
+    configTime(0, 0, NTP_SERVER, "pool.ntp.org");
     ArduinoOTA.setHostname(DEVICE_NAME);
     ArduinoOTA.setPassword(OTA_PASSWORD);
     ArduinoOTA.setPort(8266);
@@ -578,6 +581,15 @@ static void webServerTask(void *param) {
                 Console0.printf("[WEB] http://%s.local; ArduinoOTA port 8266\n", DEVICE_NAME);
             }
         }
+        if (serviceCloudUpdate(otaCapacity())) {
+            scheduleReboot();
+            continue;
+        }
+        // Leave headroom for incoming packets and HTTP requests during TLS.
+        if (ESP.getFreeHeap() < 16384 || ESP.getMaxAllocHeap() < 4096) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         ArduinoOTA.handle();
         if (!rebootPending) {
             server->handleClient();
@@ -585,7 +597,7 @@ static void webServerTask(void *param) {
             // without success was aborted/malformed; never carry it to a request.
             resetUpload();
         }
-        vTaskDelay(pdMS_TO_TICKS(2) ? pdMS_TO_TICKS(2) : 1);
+        vTaskDelay(pdMS_TO_TICKS(10) ? pdMS_TO_TICKS(10) : 1);
     }
 }
 
@@ -593,7 +605,7 @@ void setup_WebServer() {
     xTaskCreatePinnedToCore(
         webServerTask,
         "webSrv",
-        8192,
+        12288,
         NULL,
         1,       // low priority: UI, never the control loop
         NULL,
