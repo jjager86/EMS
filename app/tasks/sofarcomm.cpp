@@ -14,11 +14,11 @@ extern struct APIconfig ems_apiconfig;  // defined in globals.cpp
 // Single inverter instance (only one serial bus)
 #if INVERTER_DRIVER_DEYE
 DeyeComm Inverter1;
+static EspSoftwareSerial::UART SofarSerial;
+static bool SofarSerialClaimed = false;
 #else
 SofarComm SofarInv1;
 #endif
-static EspSoftwareSerial::UART SofarSerial;
-bool SofarSerialClaimed = false;
 
 // Inverter configuration from inventory
 static InverterConfig inverterConfigs[MAX_INVERTER_COUNT];
@@ -132,7 +132,7 @@ static void inverterStartupTask(void *parameter) {
     Inverter1.start(1);
 #else
     Console0.printf("%d [INVERTER] Sofar driver selected (compile-time)\n", millis());
-    SofarInv1.configure(modbusAddr, invName.c_str(), 1, SofarSerial, SofarSerialClaimed,
+    SofarInv1.configure(modbusAddr, invName.c_str(), 1, Serial2,
                        timeClient, inverterData, batteryCloudDataQueue);
     SofarInv1.AttachConsole(Console0);
     SofarInv1.start(1);
@@ -158,8 +158,13 @@ void setup_SofarComm() {
     }
 
     // Initialize serial bus (single bus for all inverters)
+#if INVERTER_DRIVER_DEYE
     SofarSerial.begin(115200, EspSoftwareSerial::SWSERIAL_8N1, 16, 17);
     SofarSerial.enableIntTx(false);
+#else
+    Serial2.begin(115200, SERIAL_8N1, 16, 17);
+    Console0.println("[INVERTER] Sofar UART2 RX16 TX17 115200 8N1");
+#endif
 
     // Start deferred bring-up (waits for WiFi + auth, then fetches inventory
     // and configures the driver with the real Modbus address)

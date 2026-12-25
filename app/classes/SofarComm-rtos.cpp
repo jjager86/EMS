@@ -107,13 +107,14 @@ void SofarComm::AttachConsole(Print &console)
 
 
 
-void SofarComm::configure(uint8_t modbusId,String name,int Phase,EspSoftwareSerial::UART &Serial,bool &SerialClaimed,NTPClient &timeClient,inverterdata &inverterData,QueueHandle_t &batteryCloudDataQueue){
+void SofarComm::configure(uint8_t modbusId,String name,int Phase,Stream &bus,NTPClient &timeClient,inverterdata &inverterData,QueueHandle_t &batteryCloudDataQueue){
 	SofarComm::_I.modbusId = modbusId;
 	SofarComm::_I.name = name;
 	SofarComm::_I.Phase = Phase;
-	_Modbus.begin(_I.modbusId, Serial);
-	_Serial = &Serial;
-	_SerialClaimed = &SerialClaimed;
+    _Modbus.begin(_I.modbusId, bus);
+    // Keep an RTU frame gap even when different tasks use the bus back to back.
+    _Modbus.preTransmission([]() { delay(3); });
+    _Modbus.idle([]() { vTaskDelay(1); });
 	_timeClient = &timeClient;
 	_inverterData = &inverterData;
 	_batteryCloudDataQueue = &batteryCloudDataQueue;
@@ -205,8 +206,6 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
     bool hasAppliedSetpoint = false; // force initial standby write, even at 0 W
 
     for (;;) {
-        String cmd;
-        int fnCode = 0;
         int fnParam; 
 
 		QueueHandle_t queue = *_this->_batteryCloudDataQueue;
@@ -214,18 +213,18 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		//_this->setMode("PassiveManual");
         // Ensure NTPClient is initialized and updated successfully before continuing
         /*if (_this->_timeClient->getMinutes() > 0) {
-			_this->Console->printf("%d [SOFAR_%s] Time Client is zero, backoff 5s\n", millis(), _this->_I.name);
+			_this->Console->printf("%lu [SOFAR_%s] Time Client is zero, backoff 5s\n", millis(), _this->_I.name.c_str());
             vTaskDelay(5000 / portTICK_PERIOD_MS);
             continue;
         }
 		if (_this->_batteryCloudData->timestamp + 60000 > millis()){
-			_this->Console->printf("%d [SOFAR_%s] No CloudData received yet, backoff 5s\n", millis(), _this->_I.name);
+			_this->Console->printf("%lu [SOFAR_%s] No CloudData received yet, backoff 5s\n", millis(), _this->_I.name.c_str());
 			vTaskDelay(5000 / portTICK_PERIOD_MS);
 			continue;
 		}
 
 		if (_this->_inverterData->timestamp + 60000 > millis()){
-			_this->Console->printf("%d [SOFAR_%s] No inverterData received yet, backoff 5s\n", millis(), _this->_I.name);
+			_this->Console->printf("%lu [SOFAR_%s] No inverterData received yet, backoff 5s\n", millis(), _this->_I.name.c_str());
 			vTaskDelay(5000 / portTICK_PERIOD_MS);
 			continue;
 		}*/
@@ -235,7 +234,6 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		int currentMinute = _this->_timeClient->isTimeSet() ? _this->_timeClient->getMinutes() : 0;
 		int currentQuarter = currentMinute / 15;  // 0-3 for quarter-hour periods
 		int remainingMinutes = 15 - (currentMinute % 15);  // Calculate how many minutes are left in this quarter-hour
-		int remainingMinutesInHour = 60 - currentMinute;   // Calculate how many minutes are left in this hour
 
         // Peek every cycle: cloud commands are a mailbox, not work items.
         // An empty mailbox starts in local method 0 without waiting for the API.
@@ -255,14 +253,14 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		
 		// Check if we're at the start of a new quarter-hour (remainingMinutes == 15)
 		if (remainingMinutes == 15){
-			_this->Console->printf("%d [SOFAR_%s] New quarter-hour (period %d), initiate new usage counter\n",millis(), _this->_I.name.c_str(), currentQuarter);
+			_this->Console->printf("%lu [SOFAR_%s] New quarter-hour (period %d), initiate new usage counter\n",millis(), _this->_I.name.c_str(), currentQuarter);
 			_this->loadPowerHourStart = currentGridPower;
 			_this->loadPowerHourStartMin = 15 - remainingMinutes;  // Reset to 0 for quarter-hour
 			data.i_soc = data.c_soc;
 			
 		} else {
 			if (_this->loadPowerHourStart == 0){
-				_this->Console->printf("%d [SOFAR_%s] No loadPowerHourStart, initiate new usage counter on minute %d (quarter %d)\n",millis(), _this->_I.name.c_str(), currentMinute % 15, currentQuarter);
+				_this->Console->printf("%lu [SOFAR_%s] No loadPowerHourStart, initiate new usage counter on minute %d (quarter %d)\n",millis(), _this->_I.name.c_str(), currentMinute % 15, currentQuarter);
 				_this->loadPowerHourStart = currentGridPower;
 				_this->loadPowerHourStartMin = 15 - remainingMinutes;
 			}
@@ -272,7 +270,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		
 		if (data.i_soc == 0){
 			data.i_soc = data.c_soc;
-			_this->Console->printf("%d [SOFAR_%s] set iSOC to %d from cSOC %d\n",millis(), _this->_I.name.c_str(),data.i_soc,data.c_soc);
+			_this->Console->printf("%lu [SOFAR_%s] set iSOC to %d from cSOC %d\n",millis(), _this->_I.name.c_str(),data.i_soc,data.c_soc);
 
 		}
 
@@ -289,7 +287,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 			// Convert average power (W) to kW
 			calculated_usage = averagePower / 1000.0; // Convert W to kW
 			
-			_this->Console->printf("%d [SOFAR_%s] EnergyUsage calculated: %.3f kW (avg power: %.0fW over %.1f min)\n", 
+			_this->Console->printf("%lu [SOFAR_%s] EnergyUsage calculated: %.3f kW (avg power: %.0fW over %.1f min)\n",
 			                        millis(), _this->_I.name.c_str(), calculated_usage, averagePower, elapsedMinutes);
 			
 			data.c_energyusagemutation = calculated_usage;
@@ -298,7 +296,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 			// Use current grid_power directly if insufficient data (convert W to kW)
 			calculated_usage = currentGridPower / 1000.0; // Convert W to kW (instantaneous power)
 			data.c_energyusagemutation = calculated_usage;
-			_this->Console->printf("%d [SOFAR_%s] Using current grid_power for EnergyUsage: %.3f kW (insufficient elapsed time: %d min)\n", 
+			_this->Console->printf("%lu [SOFAR_%s] Using current grid_power for EnergyUsage: %.3f kW (insufficient elapsed time: %d min)\n",
 			                        millis(), _this->_I.name.c_str(), calculated_usage, (15 - remainingMinutes) - _this->loadPowerHourStartMin);
 		}
 		
@@ -520,7 +518,7 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
                                            static_cast<unsigned long>(now),
                                            _this->_I.name.c_str(),
                                            elapsed / 1000,
-                                           MODE_CHANGE_MIN_INTERVAL_MS / 1000);
+                                           MODE_CHANGE_MIN_INTERVAL_MS / 1000UL);
                     stabilizedPower = 0;
                     diagReason = "dwell_standby";
                 }
@@ -543,68 +541,16 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
 		
 
 		
-        // Check if inverter is in Standby mode and needs to be woken up
-        // If SOC is below minimum, we MUST charge, so wake up the inverter if needed
-        bool needsToCharge = telemetryFresh && ((powerToBattery <= -POWER_HYSTERESIS_ACTIVATE_W) || (currentSoC < minSOC));
-        bool isInStandby = (_this->_I.RunningState == SOFAR_OPER_WAITING);
-        
-        // Wake up inverter from Standby if we need to charge (especially when SOC is critical)
-        if (isInStandby && needsToCharge) {
-            _this->Console->printf("%lu [SOFAR_%s] ⚠ Inverter in Standby, waking up for charging (SOC: %.1f%% < min: %.1f%%)\n", 
-                                    static_cast<unsigned long>(millis()),
-                                    _this->_I.name.c_str(), currentSoC, minSOC);
-            
-            // Write 0 to operational state register to activate inverter (exit Standby)
-            // Value 0 activates the inverter (AUTO mode), allowing it to respond to power commands
-            uint8_t wakeResult;
-            {
-                BusLock wakeLock(sofarBusMutex, pdMS_TO_TICKS(RS485_BUS_TIMEOUT_MS));
-                if (!wakeLock) {
-                    _this->Console->printf("%lu [SOFAR_%s] RS485 busy, wake deferred\n",
-                                           static_cast<unsigned long>(millis()),
-                                           _this->_I.name.c_str());
-                    wakeResult = 0xE4; // ModbusMaster timeout code: treat as failed, retry next cycle
-                } else {
-                    wakeResult = _this->_Modbus.writeSingleRegister(SOFAR_REG_OPERSTATE, 0);
-                }
-            }
-            if (wakeResult == _this->_Modbus.ku8MBSuccess) {
-                _this->Console->printf("%lu [SOFAR_%s] ✓ Wake command sent, waiting for inverter to activate...\n",
-                                       static_cast<unsigned long>(millis()),
-                                       _this->_I.name.c_str());
-                // Give inverter time to wake up and transition to active state before sending power command
-                // The RunStateCallback will update RunningState, but we proceed anyway after delay
-                vTaskDelay(2000 / portTICK_PERIOD_MS); // 2 seconds for inverter to wake up
-                
-                // Note: RunningState might still show Standby here since RunStateCallback runs every 5s
-                // But we proceed with the power command anyway - the inverter should accept it if wake was successful
-            } else {
-                _this->Console->printf("%lu [SOFAR_%s] ✗ Failed to wake inverter from Standby (Modbus error: %d)\n", 
-                                       static_cast<unsigned long>(millis()),
-                                       _this->_I.name.c_str(), wakeResult);
-                _this->Console->printf("%lu [SOFAR_%s] ⚠ Proceeding with power command anyway - inverter may not respond\n", 
-                                       static_cast<unsigned long>(millis()),
-                                       _this->_I.name.c_str());
-            }
-        } else if (isInStandby && powerToBattery != 0) {
-            // Inverter is in Standby but we have a non-zero setpoint - warn but don't wake (might be intentional)
-            _this->Console->printf("%lu [SOFAR_%s] ⚠ Inverter in Standby with setpoint %dW - may not respond\n", 
-                                   static_cast<unsigned long>(millis()),
-                                   _this->_I.name.c_str(), powerToBattery);
-        }
-        
+        // Sofar G3 V1.17: 0x0404 is read-only. In standby send only the
+        // normal passive-mode setpoint, never a separate power-on command.
         // Update the command based on API setpoint
         // API batteryload convention: Negative = charge (power into battery), Positive = discharge (power from battery)
         if (powerToBattery > 0) {
-            cmd = "Desired Power Discharge (obtain from battery)";
-            fnCode = SOFAR_PAS_MAXBATPWR;
             fnParam = std::min(powerToBattery, MAX_POWER);
             _this->Console->printf("%lu [SOFAR_%s] DISCHARGE: %dW\n",
                                    static_cast<unsigned long>(millis()),
                                    _this->_I.name.c_str(), fnParam);
         } else if (powerToBattery < 0) {
-            cmd = "Desired Power Charge (charge to battery)";
-            fnCode = SOFAR_PAS_MAXBATPWR;
             fnParam = std::max(powerToBattery, -MAX_POWER);
             _this->Console->printf("%lu [SOFAR_%s] CHARGE: %dW\n",
                                    static_cast<unsigned long>(millis()),
@@ -613,7 +559,6 @@ void SofarComm::setBatteryManagement(void* pvParameters) {
             _this->Console->printf("%lu [SOFAR_%s] Standby (0W)\n",
                                    static_cast<unsigned long>(millis()),
                                    _this->_I.name.c_str());
-			fnCode = SOFAR_PAS_MAXBATPWR;
 			fnParam = 0;
 		}
 
@@ -715,13 +660,13 @@ data.requested_batteryload = static_cast<float>(fnParam);
             hasAppliedSetpoint = true;
             _this->Console->printf("%lu [SOFAR_%s] Success on Command 0x%04x@%d\n",
                                    static_cast<unsigned long>(millis()),
-                                   _this->_I.name.c_str(), fnCode, _this->_I.modbusId);
+                                   _this->_I.name.c_str(), SOFAR_PAS_DESIREDPWR, _this->_I.modbusId);
         } else {
             // The inverter may have applied the command before its reply was lost.
             hasAppliedSetpoint = false;
             _this->Console->printf("%lu [SOFAR_%s] Error on Command 0x%04x@%d with error 0x%04x\n",
                                    static_cast<unsigned long>(millis()),
-                                   _this->_I.name.c_str(), fnCode, _this->_I.modbusId, result);
+                                   _this->_I.name.c_str(), SOFAR_PAS_DESIREDPWR, _this->_I.modbusId, result);
             _this->Console->println(result);
         }
 
@@ -733,27 +678,48 @@ data.requested_batteryload = static_cast<float>(fnParam);
 
 
 
+// The ModbusMaster response buffer is shared by all three inverter tasks.
+// Copy one transaction under lock, then decode, log and sleep after release.
+bool SofarComm::readWords(uint16_t reg, uint16_t count, uint16_t *words) {
+    uint8_t result;
+    {
+        BusLock lock(sofarBusMutex, pdMS_TO_TICKS(RS485_BUS_TIMEOUT_MS));
+        if (!lock) {
+            Console->printf("%lu [SOFAR_%s] RS485 busy reading 0x%04x\n",
+                            millis(), _I.name.c_str(), reg);
+            return false;
+        }
+        result = _Modbus.readHoldingRegisters(reg, count);
+        if (result == ModbusMaster::ku8MBSuccess) {
+            for (uint16_t i = 0; i < count; ++i) words[i] = _Modbus.getResponseBuffer(i);
+            return true;
+        }
+    }
+    Console->printf("%lu [SOFAR_%s] Read 0x%04x@%u count %u failed 0x%02x\n",
+                    millis(), _I.name.c_str(), reg, _I.modbusId, count, result);
+    return false;
+}
+
 int SofarComm::addStateInfo(String &state, uint16_t reg, float multiplier, const char* Unit, const char* mqttname, ValueType value_type) {
-    float val;
+    float val = 0.0f;
 	int len;
 	len = 1;
-    uint8_t result;
+    uint16_t words[2];
 	if (value_type == INT32 || value_type == UINT32 || value_type == FLOAT){
 		len = 2;
 	}
-    result = SofarComm::_Modbus.readHoldingRegisters(reg, len);
-    if (result == SofarComm::_Modbus.ku8MBSuccess) {
+    if (readWords(reg, len, words)) {
         if (!(state == "{")) {
             state += ",";
         }
         switch (value_type) {
-            case UINT32: {  
-				uint32_t raw_val = ((uint32_t)SofarComm::_Modbus.getResponseBuffer(0) << 16) | SofarComm::_Modbus.getResponseBuffer(1);
+            case UINT32: {
+				uint32_t raw_val = ((uint32_t)words[0] << 16) | words[1];
                 val = multiplier > 0 ? raw_val / multiplier : raw_val;
                 break;
             }
 			case INT32: {
-                int32_t raw_val = ((int32_t)SofarComm::_Modbus.getResponseBuffer(1) << 16) | SofarComm::_Modbus.getResponseBuffer(0);
+                int32_t raw_val = ((int32_t)words[1] << 16) | words[0];
                 if (multiplier > 0) {
                     val = raw_val / multiplier;
                 } else {
@@ -761,9 +727,9 @@ int SofarComm::addStateInfo(String &state, uint16_t reg, float multiplier, const
                 }
                 break;
             }
-            
+
 		   case UINT16: {
-                uint16_t raw_val = SofarComm::_Modbus.getResponseBuffer(0);
+                uint16_t raw_val = words[0];
                 if (multiplier > 0) {
                     val = raw_val / multiplier;
                 } else {
@@ -772,7 +738,7 @@ int SofarComm::addStateInfo(String &state, uint16_t reg, float multiplier, const
                 break;
             }
             case INT16: {
-                int16_t raw_val = (int16_t)SofarComm::_Modbus.getResponseBuffer(0);
+                int16_t raw_val = (int16_t)words[0];
                 if (multiplier > 0) {
                     val = raw_val / multiplier;
                 } else {
@@ -781,8 +747,8 @@ int SofarComm::addStateInfo(String &state, uint16_t reg, float multiplier, const
                 break;
             }
             case FLOAT: {
-                uint32_t raw_val = ((uint32_t)SofarComm::_Modbus.getResponseBuffer(1) << 16) | SofarComm::_Modbus.getResponseBuffer(0);
-                val = *((float*)&raw_val);
+                uint32_t raw_val = ((uint32_t)words[1] << 16) | words[0];
+                std::memcpy(&val, &raw_val, sizeof(val));
                 break;
             }
         }
@@ -801,15 +767,6 @@ void SofarComm::sendDataCallback(void* pvParameters) {
 
     for (;;) {
         if (_this->_I.conn_status > 0) {
-            // Bus lock for the whole register scan (one claim per scan,
-            // like the old bool claim but race-free)
-            BusLock lock(sofarBusMutex, pdMS_TO_TICKS(RS485_BUS_TIMEOUT_MS));
-            if (!lock) {
-                _this->Console->printf("%d [SOFAR_%s] RS485 busy, value scan skipped\n",
-                                       millis(), _this->_I.name.c_str());
-                vTaskDelay((5000) / portTICK_PERIOD_MS);
-                continue;
-            }
             // Grouped reads: contiguous register runs (battery block 0x0604..0x060A,
             // grid V/A 0x048D..0x048E) are fetched in ONE Modbus transaction each;
             // scattered registers fall back to single reads. Full scan drops from
@@ -830,10 +787,10 @@ void SofarComm::sendDataCallback(void* pvParameters) {
                 }
                 if (run >= 2) {
                     // one transaction for the whole run
-                    uint8_t result = _this->_Modbus.readHoldingRegisters(mqtt_status_reads[l].regnum, run);
-                    if (result == _this->_Modbus.ku8MBSuccess) {
+                    uint16_t words[NREGS];
+                    if (_this->readWords(mqtt_status_reads[l].regnum, run, words)) {
                         for (int k = 0; k < run; k++) {
-                            uint16_t raw_val = _this->_Modbus.getResponseBuffer(k);
+                            uint16_t raw_val = words[k];
                             float mult = mqtt_status_reads[l + k].multiplier;
                             float val;
                             if (mqtt_status_reads[l + k].value_type == INT16) {
@@ -879,68 +836,52 @@ void SofarComm::RunStateCallback(void* pvParameters){
 	SofarComm *_this = (SofarComm *) pvParameters;
 
 	for(;;){
-		// Per-transaction bus lock (RAII) — replaces the check-then-set bool claim
-		{
-			BusLock lock(sofarBusMutex, pdMS_TO_TICKS(RS485_BUS_TIMEOUT_MS));
-			if (!lock) {
-				_this->Console->printf("%d [SOFAR_%s] RS485 busy, runstate poll skipped\n",
-				                       millis(), _this->_I.name.c_str());
-				vTaskDelay( 5000 / portTICK_PERIOD_MS);
-				continue;
-			}
-			uint8_t result;
-			result = _this->_Modbus.readHoldingRegisters(SOFAR_REG_OPERSTATE, 1);
+        uint16_t state;
+        if (_this->readWords(SOFAR_REG_OPERSTATE, 1, &state)) {
+            _this->_I.conn_status = 1;
+            _this->_I.RunningState = state;
+            _this->Console->printf("%lu [SOFAR_%s] Get runstate at Modbus addr %u... ",
+                                   millis(), _this->_I.name.c_str(), _this->_I.modbusId);
+            switch (state) {
+                case SOFAR_OPER_WAITING:
+                    _this->Console->printf("Standby\n");
+                    break;
 
-			_this->Console->printf("%d [SOFAR_%s] Get runstate at Modbus addr %d... ",millis(),_this->_I.name.c_str(),_this->_I.modbusId);
-			if(result == _this->_Modbus.ku8MBSuccess)	{
-				_this->_I.conn_status = 1;
-				_this->_I.RunningState = _this->_Modbus.getResponseBuffer(0);
+                case SOFAR_OPER_GRIDCONN:
+                    _this->Console->printf("Grid Connected\n");
+                    break;
 
-				switch(_this->_I.RunningState)	{
-					case SOFAR_OPER_WAITING:
-						_this->Console->printf("Standby\n");
-					break;
+                case SOFAR_OPER_DETECT:
+                    _this->Console->printf("Checking\n");
+                    break;
 
-					case SOFAR_OPER_GRIDCONN:
-						_this->Console->printf("Grid Connected\n");
-					break;
+                case SOFAR_OPER_SELFCHARGE:
+                    _this->Console->printf("Charging %uW\n",_this->batteryWatts());
+                    break;
 
-					case SOFAR_OPER_DETECT:
-						_this->Console->printf("Checking\n");
-					break;
+                case SOFAR_OPER_RECFAULT:
+                    _this->Console->printf("Recoverable Fault\n");
+                    _this->UpdateInvStatus(String("Fault"),1);
+                    break;
 
-					case SOFAR_OPER_SELFCHARGE:
-						_this->Console->printf("Charging %0.0dW\n",_this->batteryWatts());
-					break;
+                case SOFAR_OPER_PERMFAULT:
+                    _this->Console->printf("Permanent Fault\n");
+                    _this->UpdateInvStatus(String("Fault"),1);
+                    break;
 
-					case SOFAR_OPER_RECFAULT:
-						_this->Console->printf("Recoverable Fault\n");
-						_this->UpdateInvStatus(String("Fault"),1);
-					break;
+                case SOFAR_OPER_UPGRADE:
+                    _this->Console->printf("Upgrade in Progress\n");
+                    break;
 
-					case SOFAR_OPER_PERMFAULT:
-						_this->Console->printf("Permanent Fault\n");
-						_this->UpdateInvStatus(String("Fault"),1);
-					break;
-
-					case SOFAR_OPER_UPGRADE:
-						_this->Console->printf("Upgrade in Progress\n");
-					break;
-
-					default:
-						_this->Console->printf("Unknown\n");
-						_this->UpdateInvStatus(String("UNKNOWN?"),1);
-					break;
-				}
-			} else {
-				_this->_I.conn_status = 0;
-				_this->Console->printf(" unavailable, backoff 5s\n");
-				vTaskDelay( 5000 / portTICK_PERIOD_MS);
-				continue;
-			}
-		} // bus lock released
-
-		vTaskDelay((RUNSTATE_INTERVAL) / portTICK_PERIOD_MS);
+                default:
+                    _this->Console->printf("Unknown\n");
+                    _this->UpdateInvStatus(String("UNKNOWN?"),1);
+                    break;
+            }
+        } else {
+            _this->_I.conn_status = 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(RUNSTATE_INTERVAL));
 	}
 }
 

@@ -35,7 +35,8 @@
 
 ## Hardware
 
-- Sofar inverter: RS485 RX16/TX17 @115200, Modbus RTU.
+- Sofar inverter: hardware UART2, RS485 RX16/TX17 @115200 8N1, Modbus RTU.
+  Register 0x0404 is read-only. Passive setpoints use FC16 at 0x1187 (six words).
 - Seplos BMS: RS485 RX34/TX35 @9600.
 - DTSU666 meter: RS485 RX19/TX18 @9600, import-positive sign convention.
 - API at https://ems.ef-it.nl — see API_DOCUMENTATION.md.

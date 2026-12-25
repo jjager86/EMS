@@ -8,7 +8,6 @@
 
 #include "config/enums.h"
 
-#include <SoftwareSerial.h>
 #include "ModbusMaster.h"
 
 #include "SofarComm-def.h"
@@ -19,7 +18,7 @@ class SofarComm {
 public:
   SofarComm(void);
   void configure(uint8_t modbusId, String name, int Phase,
-                 EspSoftwareSerial::UART &Serial, bool &SerialClaimed,
+                 Stream &bus,
                  NTPClient &timeClient, inverterdata &inverterData,
                  QueueHandle_t &batteryCloudDataQueue);
   void start(int core);
@@ -28,9 +27,8 @@ public:
 
 private:
     Inverter _I;
-    bool *_SerialClaimed;
     ModbusMaster _Modbus;
-    EspSoftwareSerial::UART *_Serial;
+    bool readWords(uint16_t reg, uint16_t count, uint16_t *words);
     Print *Console;
     int lastPowerToBattery;
     unsigned long lastModeChangeMs;
