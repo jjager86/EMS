@@ -45,7 +45,7 @@
 #define DEVICE_NAME "PWRCTRL-SHS17"
 
 // Shown on the OLED splash screen at boot (build date/time come from __DATE__/__TIME__)
-#define FIRMWARE_VERSION "v1.3.3"
+#define FIRMWARE_VERSION "v1.3.4"
 
 // Remote serial mirror (DiagConsole Telnet). Cleartext on LAN; auth = OTA password.
 #ifndef TELNET_PORT

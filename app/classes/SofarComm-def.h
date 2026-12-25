@@ -160,6 +160,8 @@ struct inverterdata {
     unsigned long grid_power_timestamp;
     unsigned long battery_power_timestamp;
     unsigned long battery_soc_timestamp;
+    unsigned long pv1_power_timestamp;
+    unsigned long pv2_power_timestamp;
     uint16_t operational_state;
     float grid_voltage;
     float grid_current;

@@ -168,6 +168,27 @@ void addControllerDeviceInfo(JsonDocument &doc) {
     doc["wifi_ip"] = WiFi.localIP().toString();
 }
 
+// Grid import and battery discharge are positive. Never report stale PV as zero.
+static void addHouseholdLoad(JsonDocument &doc) {
+    doc["household_load_source"] = "unavailable";
+    const auto inv = inverterData;
+    const auto meter = meterdata_obj;
+    const uint32_t now = millis();
+    const auto fresh = [now](uint32_t t) {
+        return t != 0 && uint32_t(now - t) < INVERTER_CONTROL_STALE_MS;
+    };
+    if (!fresh(inv.battery_power_timestamp) || !fresh(inv.pv1_power_timestamp) ||
+        !fresh(inv.pv2_power_timestamp)) return;
+    const GridMeasure grid = resolveControlGridW(now, meter.lastvalue, meter.pt,
+        meter.pa, meter.pb, meter.pc, METER_STALE_MS, inv.grid_power_timestamp,
+        inv.grid_power, INVERTER_CONTROL_STALE_MS);
+    if (grid.source == GridMeasureSource::None) return;
+    const float watts = grid.gridW + inv.battery_power + inv.solarpv1_pwr + inv.solarpv2_pwr;
+    if (!std::isfinite(watts)) return;
+    doc["household_load_w"] = std::round(watts > 0.0f ? watts : 0.0f);
+    doc["household_load_source"] = grid.source == GridMeasureSource::Meter ? "meter" : "inverter";
+}
+
 /**
  * Load API credentials from NVS (Non-Volatile Storage)
  */
@@ -613,6 +634,7 @@ String getnextQuarterHour() {
                 doc["grid_l3_w"] = serialized(String(meterdata_obj.pc, 1));
                 doc["grid_total_w"] = serialized(String(meterdata_obj.pt, 1));
             }
+            addHouseholdLoad(doc);
             addControllerDeviceInfo(doc);
             serializeJson(doc, jsonBody);
         }
@@ -889,6 +911,7 @@ void update(int SOC) {
                 doc["grid_l3_w"] = serialized(String(meterdata_obj.pc, 1));
                 doc["grid_total_w"] = serialized(String(meterdata_obj.pt, 1));
             }
+            addHouseholdLoad(doc);
             addControllerDeviceInfo(doc);
             serializeJson(doc, jsonBody);
         }

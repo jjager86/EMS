@@ -114,6 +114,16 @@ Other 2xx codes, including 201 and 204, are not treated as success. HTTP transpo
 
 ## 3. Shared outgoing telemetry
 
+From v1.3.4, both `/api/update` and `/api/getNextQuarterHour` include
+`household_load_source`. A fresh meter total (under 5 seconds) gives `meter`.
+Otherwise a fresh inverter grid reading (under 30 seconds) gives `inverter`.
+The optional `household_load_w` estimates gross household demand in whole watts.
+It adds signed grid import, signed battery discharge and both PV channels,
+clamps negative totals to zero and rounds to the nearest watt.
+If neither grid source qualifies, battery power or either PV channel is missing
+or at least 30 seconds old, or the sum is nonfinite, the source is
+`unavailable` and the watt field is omitted. Fresh zero PV readings are valid.
+
 Both POST bodies always append these top-level fields:
 
 - `uptime_seconds`: nonnegative integer seconds, `millis()/1000`.

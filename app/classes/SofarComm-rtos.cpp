@@ -73,8 +73,10 @@ void SofarComm::setFieldValue(const String& mqttname, float val) {
             this->_inverterData->battery_cycles = static_cast<uint16_t>(val);
         } else if (mqttname == "solarpv1_pwr") {
             this->_inverterData->solarpv1_pwr = val;
+            this->_inverterData->pv1_power_timestamp = millis();
         } else if (mqttname == "solarpv2_pwr") {
             this->_inverterData->solarpv2_pwr = val;
+            this->_inverterData->pv2_power_timestamp = millis();
         } else if (mqttname == "battery_charged") {
             this->_inverterData->battery_charged = static_cast<uint32_t>(val);
         } else if (mqttname == "battery_decharged") {
